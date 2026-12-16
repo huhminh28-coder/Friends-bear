@@ -390,155 +390,6 @@ local function playBallKick(position, pitch)
     local s = Instance.new("Sound"); s.SoundId=BALLKICK_SOUND; s.Volume=0.6; s.Pitch=pitch or 1; s.Parent=p; s:Play()
     task.delay(5, function() if p then p:Destroy() end end)
 end
--- Player kick/pass animation overlay supports both R6 and R15 rigs.
--- Roblox keeps control of all normal idle, walk, run, jump, and fall animations.
-local playerAnimationState = {
-    character = nil,
-    humanoid = nil,
-    motors = {},
-    action = nil,
-    actionStart = 0,
-    actionDuration = 0.55,
-}
-
-local PLAYER_MOTOR_NAMES = {
-    leftShoulder = {"Left Shoulder", "LeftShoulder"},
-    rightShoulder = {"Right Shoulder", "RightShoulder"},
-    leftHip = {"Left Hip", "LeftHip"},
-    rightHip = {"Right Hip", "RightHip"},
-    waist = {"Waist"},
-}
-
-local function findCharacterMotor(character, names)
-    for _, name in ipairs(names) do
-        local motor = character:FindFirstChild(name, true)
-        if motor and motor:IsA("Motor6D") then
-            return motor
-        end
-    end
-    return nil
-end
-
-local function bindPlayerAnimation(character)
-    playerAnimationState.character = character
-    playerAnimationState.humanoid = character and character:FindFirstChildOfClass("Humanoid")
-    playerAnimationState.motors = {}
-    playerAnimationState.action = nil
-    if not character then return end
-
-    for key, names in pairs(PLAYER_MOTOR_NAMES) do
-        playerAnimationState.motors[key] = findCharacterMotor(character, names)
-    end
-end
-
-local function setPlayerAnimation(action, duration)
-    if action ~= "kick" and action ~= "pass" then return end
-    if not playerAnimationState.character or not playerAnimationState.character.Parent then
-        bindPlayerAnimation(gameState.playerChar or player.Character)
-    end
-    playerAnimationState.action = action
-    playerAnimationState.actionStart = tick()
-    playerAnimationState.actionDuration = duration or (action == "kick" and 0.62 or 0.48)
-end
-
--- The character and the ball use the camera's horizontal facing direction.
-local function getCameraAim(hrp)
-    local camera = workspace.CurrentCamera
-    local look = camera and camera.CFrame.LookVector or hrp.CFrame.LookVector
-    local flat = Vector3.new(look.X, 0, look.Z)
-    if flat.Magnitude < 0.001 then
-        local rootLook = hrp.CFrame.LookVector
-        flat = Vector3.new(rootLook.X, 0, rootLook.Z)
-    end
-    if flat.Magnitude < 0.001 then
-        flat = Vector3.new(0, 0, -1)
-    end
-    return look, flat.Unit
-end
-
-local function facePlayerToCamera(hrp)
-    local look, flatDirection = getCameraAim(hrp)
-    hrp.CFrame = CFrame.lookAt(hrp.Position, hrp.Position + flatDirection)
-    return look, flatDirection
-end
-
-local function smoothStep(value)
-    local x = math.clamp(value, 0, 1)
-    return x * x * (3 - 2 * x)
-end
-
-local function applyPlayerAnimation(dt)
-    local state = playerAnimationState
-    local character = gameState.playerChar
-    if not character or not character.Parent then return end
-    if state.character ~= character then bindPlayerAnimation(character) end
-
-    -- Do not write to Motor6D.Transform outside kick/pass actions.
-    -- This leaves all standard Roblox character animations untouched.
-    if not state.action then return end
-
-    local progress = math.clamp((tick() - state.actionStart) / math.max(state.actionDuration, 0.01), 0, 1)
-    if progress >= 1 then
-        state.action = nil
-        return
-    end
-
-    local motors = state.motors
-    local rightLegAngle = 0
-    local leftLegAngle = 0
-    local leftArmAngle = 0
-    local rightArmAngle = 0
-    local torsoLean = 0
-
-    if state.action == "kick" then
-        -- Wind the kicking leg backward, then drive it straight forward.
-        -- Positive X rotation swings the leg along the character's forward axis.
-        if progress < 0.24 then
-            rightLegAngle = -0.72 * smoothStep(progress / 0.24)
-        elseif progress < 0.62 then
-            local strike = smoothStep((progress - 0.24) / 0.38)
-            rightLegAngle = -0.72 + 1.98 * strike
-        else
-            rightLegAngle = 1.26 * (1 - smoothStep((progress - 0.62) / 0.38))
-        end
-        leftLegAngle = -0.10 * math.sin(progress * math.pi)
-        leftArmAngle = -0.24 * math.sin(progress * math.pi)
-        rightArmAngle = 0.20 * math.sin(progress * math.pi)
-        torsoLean = -0.10 * math.sin(progress * math.pi)
-    elseif state.action == "pass" then
-        -- A shorter, controlled forward-foot contact for a ground or lofted pass.
-        if progress < 0.28 then
-            rightLegAngle = -0.28 * smoothStep(progress / 0.28)
-        elseif progress < 0.60 then
-            rightLegAngle = -0.28 + 0.92 * smoothStep((progress - 0.28) / 0.32)
-        else
-            rightLegAngle = 0.64 * (1 - smoothStep((progress - 0.60) / 0.40))
-        end
-        leftArmAngle = -0.12 * math.sin(progress * math.pi)
-        rightArmAngle = 0.10 * math.sin(progress * math.pi)
-    end
-
-    -- Animator updates the base Transform before PreSimulation. Multiplying
-    -- by an offset overlays only the action and preserves the active R6/R15 pose.
-    if motors.rightHip then
-        motors.rightHip.Transform = motors.rightHip.Transform * CFrame.Angles(rightLegAngle, 0, 0)
-    end
-    if motors.leftHip then
-        motors.leftHip.Transform = motors.leftHip.Transform * CFrame.Angles(leftLegAngle, 0, 0)
-    end
-    if motors.leftShoulder then
-        motors.leftShoulder.Transform = motors.leftShoulder.Transform * CFrame.Angles(leftArmAngle, 0, -0.08)
-    end
-    if motors.rightShoulder then
-        motors.rightShoulder.Transform = motors.rightShoulder.Transform * CFrame.Angles(rightArmAngle, 0, 0.08)
-    end
-    if motors.waist then
-        motors.waist.Transform = motors.waist.Transform * CFrame.Angles(torsoLean, 0, 0)
-    end
-end
-
-RunService.PreSimulation:Connect(applyPlayerAnimation)
-
 local botAnimationStates = setmetatable({}, {__mode = "k"})
 
 local function getBotAnimationState(bot)
@@ -1591,12 +1442,13 @@ local function physicsDefyingShot()
     gameState.playerSkillActive = false
     gameState.lastScorer="player"
     gameState.lastScorerTeam=gameState.playerTeam
-    local cameraLook, flatDirection = facePlayerToCamera(hrp)
-    setPlayerAnimation("kick", 0.58)
+    local agz=(gameState.playerTeam=="Red") and (MAP_POS.Z+PITCH_LENGTH/2) or (MAP_POS.Z-PITCH_LENGTH/2)
+    local tx=MAP_POS.X+(math.random()-0.5)*(GOAL_WIDTH-15)
+    local ty=MAP_POS.Y+math.random(8,GOAL_HEIGHT-5)
+    local target=Vector3.new(tx,ty,agz)
     gameState.lastTouchTeam=gameState.playerTeam; playBallKick(ball.Position,0.7)
-    local verticalAim = math.clamp(cameraLook.Y, -0.15, 0.55)
-    local shotDirection = (flatDirection * math.sqrt(math.max(1 - verticalAim * verticalAim, 0)) + Vector3.new(0, verticalAim, 0)).Unit
-    ball.AssemblyLinearVelocity=shotDirection*450+Vector3.new(0,20,0)
+    local dir=(target-ball.Position).Unit
+    ball.AssemblyLinearVelocity=dir*450+Vector3.new(0,80,0)
     ball.AssemblyAngularVelocity=Vector3.new(math.random(-50,50),math.random(-50,50),math.random(-50,50))
     task.spawn(function()
         local st=tick(); local dur=2; local conn
@@ -2528,8 +2380,6 @@ end
 
 local function startCelebration(winningTeam)
     gameState.celebrating = true
-    if winningTeam == gameState.playerTeam and not gameState.isOnBench then
-    end
     pcall(playFinalWhistle)
     playSoundOnce("rbxassetid://132079977802654", 5, 6)
     task.wait(2.5)
@@ -3445,13 +3295,17 @@ local function createGameUI()
             gameState.lastScorer="player"
             gameState.lastScorerTeam=gameState.playerTeam
             playBallKick(b.Position,0.7)
-            local cameraLook, flatDirection = facePlayerToCamera(h)
-            setPlayerAnimation("kick", 0.58)
-            local shotPower = 580 + gameState.shootChargePower * 0.6
-            local verticalAim = math.clamp(cameraLook.Y, -0.15, 0.55)
-            b.AssemblyLinearVelocity = (flatDirection * math.sqrt(math.max(shotPower * shotPower * (1 - verticalAim * verticalAim), 0))) + Vector3.new(0, shotPower * verticalAim + 20, 0)
-            b.AssemblyAngularVelocity = Vector3.new(math.random(-100,100),math.random(-100,100),math.random(-100,100))
-            local curveSign = 0
+            local team=gameState.playerTeam
+            local agz=(team=="Red") and (MAP_POS.Z+PITCH_LENGTH/2) or (MAP_POS.Z-PITCH_LENGTH/2)
+            local sign=(math.random(1,2)==1) and -1 or 1
+            local targetX=MAP_POS.X+sign*(GOAL_WIDTH/2-3)
+            local targetY=MAP_POS.Y+GOAL_HEIGHT-2
+            local target=Vector3.new(targetX,targetY,agz)
+            local dir=(target-b.Position).Unit
+            local shotPower=580+gameState.shootChargePower*0.6
+            b.AssemblyLinearVelocity=dir*shotPower+Vector3.new(0,35,0)
+            b.AssemblyAngularVelocity=Vector3.new(math.random(-100,100),math.random(-100,100),math.random(-100,100))
+            local curveSign=-sign
             local st=tick()
             local conn
             conn=RunService.Heartbeat:Connect(function(dt)
@@ -3494,26 +3348,20 @@ local function createGameUI()
         
         local n=gnb()
         if n then
-            local hrp = gameState.playerChar and gameState.playerChar:FindFirstChild("HumanoidRootPart")
-            local passLook, passFlatDirection
-            if hrp then
-                passLook, passFlatDirection = facePlayerToCamera(hrp)
-            end
-            setPlayerAnimation("pass", 0.48)
             gameState.lastTouchTeam = gameState.playerTeam
             playBallTouchSound()
-
+            
             local target = findDirectionalPassTarget()
             local power = 20 + passChargePower * 40
-
+            
             if target and target.PrimaryPart then
                 applyLobPass(gameState.ball, target.PrimaryPart.Position, power)
             else
-                if not passFlatDirection and hrp then
-                    passLook, passFlatDirection = getCameraAim(hrp)
-                end
-                passFlatDirection = passFlatDirection or Vector3.new(0, 0, -1)
-                gameState.ball.AssemblyLinearVelocity = passFlatDirection * (60 + passChargePower * 40) + Vector3.new(0, 40 + passChargePower * 30, 0)
+                local hrp = gameState.playerChar:FindFirstChild("HumanoidRootPart")
+                local cam = workspace.CurrentCamera
+                local lookDir = cam and cam.CFrame.LookVector or hrp.CFrame.LookVector
+                local horiz = Vector3.new(lookDir.X, 0, lookDir.Z).Unit
+                gameState.ball.AssemblyLinearVelocity = horiz * (60 + passChargePower * 40) + Vector3.new(0, 40 + passChargePower * 30, 0)
             end
         end
     end)
@@ -3584,11 +3432,11 @@ local function createGameUI()
             elseif (b.Position-gameState.chargingOriginalPos).Magnitude<50 then cs=true end
         end
         if cs then
-            local lookDir, flatDir = facePlayerToCamera(h)
-            setPlayerAnimation("kick", 0.62)
             gameState.lastTouchTeam=gameState.playerTeam; gameState.lastScorer="player"; gameState.lastScorerTeam=gameState.playerTeam
             playBallTouchSound()
-            applyKnuckleball(b, (flatDir + Vector3.new(0, math.clamp(lookDir.Y, -0.1, 0.35), 0)).Unit, 400 + gameState.knuckleChargePower)
+            local gz=(gameState.playerTeam=="Red") and (MAP_POS.Z+PITCH_LENGTH/2) or (MAP_POS.Z-PITCH_LENGTH/2)
+            local gp=Vector3.new(MAP_POS.X+math.random(-20,20),MAP_POS.Y+math.random(10,20),gz)
+            applyKnuckleball(b,(gp-b.Position).Unit,400+gameState.knuckleChargePower)
         end
         gameState.knuckleChargePower=0; gameState.chargingBall=nil
     end)
@@ -3682,9 +3530,9 @@ end
 
 local function autoStart()
     local char=player.Character or player.CharacterAdded:Wait()
-    gameState.playerChar=char; bindPlayerAnimation(char); task.wait(1); updatePlayerAppearance()
+    gameState.playerChar=char; task.wait(1); updatePlayerAppearance()
     player.CharacterAdded:Connect(function(nc)
-        gameState.playerChar=nc; bindPlayerAnimation(nc); gameState.sprinting=false; gameState.playerDribbling=false
+        gameState.playerChar=nc; gameState.sprinting=false; gameState.playerDribbling=false
         task.wait(0.5); updatePlayerAppearance()
         if gameState.hasTrophy then
             task.wait(1)
