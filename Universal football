@@ -48,10 +48,10 @@ local TOURNAMENTS = {
     ["Euro"]={stages={"GROUP STAGE","ROUND OF 16","QUARTER-FINALS","SEMI-FINALS","FINAL"},matchesPerStage={5,1,1,1,1}},
     ["Copa America"]={stages={"GROUP STAGE","QUARTER-FINALS","SEMI-FINALS","FINAL"},matchesPerStage={5,1,1,1}},
     ["Nations League"]={stages={"GROUP STAGE","QUARTER-FINALS","SEMI-FINALS","FINAL"},matchesPerStage={5,1,1,1}},
-    ["Premier League"]={stages={"GROUP STAGE"},matchesPerStage={38}},
-    ["Bundesliga"]={stages={"GROUP STAGE"},matchesPerStage={34}},
-    ["La Liga"]={stages={"GROUP STAGE"},matchesPerStage={38}},
-    ["Serie A"]={stages={"GROUP STAGE"},matchesPerStage={38}},
+    ["Premier League"]={stages={"LEAGUE SEASON"},matchesPerStage={38}},
+    ["Bundesliga"]={stages={"LEAGUE SEASON"},matchesPerStage={34}},
+    ["La Liga"]={stages={"LEAGUE SEASON"},matchesPerStage={38}},
+    ["Serie A"]={stages={"LEAGUE SEASON"},matchesPerStage={38}},
     ["FIFA Club World Cup"]={stages={"GROUP STAGE","ROUND OF 16","QUARTER-FINALS","SEMI-FINALS","FINAL"},matchesPerStage={5,1,1,1,1}},
     ["DFB-Pokal"]={stages={"GROUP STAGE","ROUND OF 32","ROUND OF 16","QUARTER-FINALS","SEMI-FINALS","FINAL"},matchesPerStage={5,1,1,1,1,1}},
     ["FA Cup"]={stages={"GROUP STAGE","ROUND OF 32","ROUND OF 16","QUARTER-FINALS","SEMI-FINALS","FINAL"},matchesPerStage={5,1,1,1,1,1}},
@@ -459,7 +459,7 @@ local function updateTournamentDisplay()
     gameState.tournamentLbl.Text = gameState.tournamentType
     gameState.stageLbl.Text = isLeagueMode() and "LEAGUE SEASON" or s
     local legText = ""
-    if s ~= "GROUP STAGE" and gameState.twoLeggedEnabled then
+    if not isLeagueMode() and s ~= "GROUP STAGE" and gameState.twoLeggedEnabled then
         legText = " (LEG " .. gameState.currentLeg .. ")"
     end
     gameState.matchLbl.TextSize = isLeagueMode() and 9 or 11
@@ -481,14 +481,13 @@ local function updateTournamentDisplay()
     local dispRed = gameState.scoreRed
     local dispBlue = gameState.scoreBlue
     
-    if s ~= "GROUP STAGE" and gameState.twoLeggedEnabled and gameState.currentLeg == 2 then
+    if not isLeagueMode() and s ~= "GROUP STAGE" and gameState.twoLeggedEnabled and gameState.currentLeg == 2 then
         local aggRed = dispRed + gameState.firstLegScoreRed
         local aggBlue = dispBlue + gameState.firstLegScoreBlue
         gameState.scoreLbl.Text = gameState.teamRedName.." "..dispRed.." - "..dispBlue.." "..gameState.teamBlueName.." (Agg: "..aggRed.."-"..aggBlue..")"
     else
         gameState.scoreLbl.Text = gameState.teamRedName.." "..dispRed.." - "..dispBlue.." "..gameState.teamBlueName
     end
-    if updateLeagueTableUI then updateLeagueTableUI() end
 end
 
 local function advanceTournament()
@@ -502,6 +501,7 @@ local function advanceTournament()
             league.completed = true
             gameState.gameActive = false
             gameState.paused = true
+            if updateLeagueTableUI then updateLeagueTableUI() end
             updateTournamentDisplay()
             return
         end
@@ -512,8 +512,8 @@ local function advanceTournament()
     end
 
     local t = TOURNAMENTS[gameState.tournamentType]; if not t then return end
-    local isGroup = (getCurrentStage() == "GROUP STAGE")
-    if not isGroup and gameState.twoLeggedEnabled and gameState.currentLeg == 1 then
+    local isGroup = isLeagueMode() or (getCurrentStage() == "GROUP STAGE")
+    if not isLeagueMode() and not isGroup and gameState.twoLeggedEnabled and gameState.currentLeg == 1 then
         updateTournamentDisplay()
         return
     end
@@ -2497,10 +2497,10 @@ local function runPenaltyShootout()
     gameState.inPenaltyShootout=false
     gameState.scoreRed=rs; gameState.scoreBlue=bs
     
-    local isGroup = (getCurrentStage() == "GROUP STAGE")
+    local isGroup = isLeagueMode() or (getCurrentStage() == "GROUP STAGE")
     local totalRed = gameState.scoreRed
     local totalBlue = gameState.scoreBlue
-    if not isGroup and gameState.twoLeggedEnabled and gameState.currentLeg == 2 then
+    if not isLeagueMode() and not isGroup and gameState.twoLeggedEnabled and gameState.currentLeg == 2 then
         totalRed = totalRed + gameState.firstLegScoreRed
         totalBlue = totalBlue + gameState.firstLegScoreBlue
     end
@@ -2547,8 +2547,4 @@ local function runPenaltyShootout()
 end
 
 local function startCelebration(winningTeam)
-    gameState.celebrating = true
-    pcall(playFinalWhistle)
-    playSoundOnce("rbxassetid://132079977802654", 5, 6)
-    task.wait(2.5)
-    if gameState.celebra
+    gameState.ce
