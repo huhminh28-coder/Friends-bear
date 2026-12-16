@@ -1570,26 +1570,52 @@ local function aiDribble(bot)
     local attackDirection=Vector3.new(0,0,(team=="Red") and 1 or -1)
     local state=gameState.aiDribbleState[bid]
     if not state then
-        state={active=false,nextPressCheck=0}
+        state={active=false,nextPressCheck=0,nextDecision=0}
         gameState.aiDribbleState[bid]=state
     end
 
+    -- Do not pull the ball back while a flick is still airborne.
+    if state.flickUntil and tick()<state.flickUntil then
+        gameState.aiBallCarrier=bot
+        gameState.lastTouchTeam=team
+        return true
+    end
+
     local pressingPart,pressingDistance,pressingIsPlayer=findNearestPressingOpponent(bot)
-    if diff.professionalDribble and pressingPart and pressingDistance<30 and tick()>=(state.nextPressCheck or 0) and (not gameState.aiSkillActive[bid] or tick()>=gameState.aiSkillActive[bid]) then
+    if diff.professionalDribble and pressingPart and pressingDistance<30
+        and tick()>=(state.nextPressCheck or 0)
+        and (not gameState.aiSkillActive[bid] or tick()>=gameState.aiSkillActive[bid]) then
+
         state.nextPressCheck=tick()+1.15
         if math.random()<=0.80 then
             if useSkill(bot,team) then
+                -- Scoop the ball over the pressing opponent, then run onto its landing point.
                 local toPress=pressingPart.Position-bp
-                local side=Vector3.new(-toPress.Z,0,toPress.X)
-                if side.Magnitude<0.1 then side=Vector3.new(1,0,0) else side=side.Unit end
-                if (bp.X-pressingPart.Position.X)<0 then side=-side end
-                local escapeDirection=(attackDirection*0.78+side*0.63).Unit
-                local newBallPosition=bp+escapeDirection*4+Vector3.new(0,2,0)
-                ball.CFrame=CFrame.new(newBallPosition)
-                ball.AssemblyLinearVelocity=escapeDirection*118+Vector3.new(0,18,0)
-                ball.AssemblyAngularVelocity=Vector3.new(0,math.random(-18,18),0)
+                local flatToPress=Vector3.new(toPress.X,0,toPress.Z)
+                if flatToPress.Magnitude<0.1 then flatToPress=attackDirection end
+                local towardPress=flatToPress.Unit
+                local forwardDot=math.max(towardPress:Dot(attackDirection),0)
+                local flickDirection
+                if forwardDot>0.35 then
+                    flickDirection=(towardPress*0.62+attackDirection*0.78).Unit
+                else
+                    local side=Vector3.new(-towardPress.Z,0,towardPress.X)
+                    if side.Magnitude<0.1 then side=Vector3.new(1,0,0) end
+                    if (bp.X-pressingPart.Position.X)<0 then side=-side end
+                    flickDirection=(attackDirection*0.82+side.Unit*0.28).Unit
+                end
+                local flickStart=bp+flickDirection*2.8+Vector3.new(0,-1.0,0)
+                ball.CFrame=CFrame.new(flickStart)
+                ball.CanCollide=true
+                ball.AssemblyLinearVelocity=flickDirection*42+Vector3.new(0,68,0)
+                ball.AssemblyAngularVelocity=Vector3.new(0,math.random(-12,12),0)
+
                 state.active=true
                 state.lastSkillTime=tick()
+                state.flickUntil=tick()+0.68
+                state.flickTarget=bp+flickDirection*27
+                state.dribbleDirection=flickDirection
+                state.nextDecision=tick()+0.72
                 gameState.aiBallCarrier=bot
                 gameState.lastTouchTeam=team
                 gameState.lastScorer=bot
@@ -1597,10 +1623,12 @@ local function aiDribble(bot)
                 return true
             end
         else
+            -- The 20% failed-skill outcome allows the pressing opponent to win possession.
             local opponentPosition=pressingPart.Position
             ball.CFrame=CFrame.new(opponentPosition+Vector3.new(0,2,0))
             ball.AssemblyLinearVelocity=Vector3.new(0,6,0)
             ball.AssemblyAngularVelocity=Vector3.zero
+            ball.CanCollide=true
             gameState.lastTouchTeam=opponentTeam
             gameState.lastScorer=pressingIsPlayer and "opponent" or nil
             gameState.lastScorerTeam=opponentTeam
@@ -1621,28 +1649,39 @@ local function aiDribble(bot)
         end
     end
 
+    local facing=bot.PrimaryPart.CFrame.LookVector
+    local dribbleDirection=Vector3.new(facing.X,0,facing.Z)
+    if dribbleDirection.Magnitude<0.1 or dribbleDirection.Unit:Dot(attackDirection)<0.2 then
+        dribbleDirection=attackDirection
+    end
+    dribbleDirection=dribbleDirection.Unit
+
     if not state.active or ballDistance>8 then
-        local firstTouch=bp+attackDirection*5+Vector3.new(0,1.5,0)
+        -- First touch is short and controlled, matching the player's dribble distance.
+        local firstTouch=bp+dribbleDirection*3.6+Vector3.new(0,-1.0,0)
         ball.CFrame=CFrame.new(firstTouch)
         ball.AssemblyLinearVelocity=Vector3.zero
         ball.AssemblyAngularVelocity=Vector3.zero
+        ball.CanCollide=true
         state.active=true
+        state.dribbleDirection=dribbleDirection
         gameState.lastTouchTeam=team
         gameState.aiBallCarrier=bot
         playBallTouchSound()
         return true
     end
 
-    local lateralOffset=math.random(-28,28)/100
-    local dribbleDirection=(attackDirection+Vector3.new(lateralOffset,0,0)).Unit
-    local dribbleSpeed=diff.professionalDribble and 76 or 55
-    ball.AssemblyLinearVelocity=dribbleDirection*dribbleSpeed+Vector3.new(0,5,0)
-    ball.AssemblyAngularVelocity=Vector3.new(0,math.random(-8,8),0)
+    -- Keep the ball close to the bot's feet. The carrier update maintains this offset every frame.
+    state.dribbleDirection=dribbleDirection
+    state.active=true
+    ball.CFrame=CFrame.new(bp+dribbleDirection*3.6+Vector3.new(0,-1.0,0))
+    ball.AssemblyLinearVelocity=Vector3.zero
+    ball.AssemblyAngularVelocity=Vector3.zero
+    ball.CanCollide=true
     gameState.lastTouchTeam=team
     gameState.aiBallCarrier=bot
     gameState.lastScorer=bot
     gameState.lastScorerTeam=team
-    state.active=true
     return true
 end
 
@@ -2173,6 +2212,62 @@ local function updateOutfieldAI(bot,allBots,closestBot,dt)
         if d.Magnitude>3 then local np=bp+d.Unit*aspd*dt; pcall(moveCharacter, bot, Vector3.new(np.X,TORSO_Y,np.Z), Vector3.new(np.X,np.Y,np.Z+d.Unit.Z)) end
         return
     end
+
+    -- Professional carrier movement: close-control the ball at the feet while advancing.
+    if gameState.aiBallCarrier==bot and gameState.lastTouchTeam==team and diff.professionalDribble then
+        local carrierId=bot:GetDebugId()
+        local state=gameState.aiDribbleState[carrierId]
+        if not state then
+            state={active=true,nextPressCheck=0,nextDecision=0}
+            gameState.aiDribbleState[carrierId]=state
+        end
+
+        local flickActive=state.flickUntil and tick()<state.flickUntil
+        local moveDirection
+        local targetPosition
+        if flickActive and state.flickTarget then
+            local toLanding=state.flickTarget-bp
+            local flatLanding=Vector3.new(toLanding.X,0,toLanding.Z)
+            moveDirection=(flatLanding.Magnitude>0.1) and flatLanding.Unit or Vector3.new(0,0,(team=="Red") and 1 or -1)
+            targetPosition=state.flickTarget
+        else
+            local defaultDirection=Vector3.new(0,0,(team=="Red") and 1 or -1)
+            moveDirection=state.dribbleDirection or defaultDirection
+            moveDirection=Vector3.new(moveDirection.X,0,moveDirection.Z)
+            if moveDirection.Magnitude<0.1 then moveDirection=defaultDirection end
+            moveDirection=moveDirection.Unit
+            targetPosition=bp+moveDirection*18
+        end
+
+        local delta=targetPosition-bp
+        local horizontalDelta=Vector3.new(delta.X,0,delta.Z)
+        local newPosition=bp
+        if horizontalDelta.Magnitude>0.5 then
+            local step=math.min(horizontalDelta.Magnitude,aspd*dt*(flickActive and 1.08 or 1.0))
+            newPosition=bp+horizontalDelta.Unit*step
+        end
+        newPosition=Vector3.new(
+            math.clamp(newPosition.X,MAP_POS.X-PITCH_WIDTH/2+8,MAP_POS.X+PITCH_WIDTH/2-8),
+            TORSO_Y,
+            math.clamp(newPosition.Z,MAP_POS.Z-PITCH_LENGTH/2+8,MAP_POS.Z+PITCH_LENGTH/2-8)
+        )
+        pcall(moveCharacter,bot,newPosition,newPosition+moveDirection)
+
+        if not flickActive then
+            local footBallPosition=newPosition+moveDirection*3.6+Vector3.new(0,-1.0,0)
+            ball.CFrame=CFrame.new(footBallPosition)
+            ball.AssemblyLinearVelocity=Vector3.zero
+            ball.AssemblyAngularVelocity=Vector3.zero
+            ball.CanCollide=true
+            state.active=true
+            state.dribbleDirection=moveDirection
+            gameState.lastTouchTeam=team
+            gameState.lastScorer=bot
+            gameState.lastScorerTeam=team
+        end
+        return
+    end
+
     local pd=gameState.playerDribbling and (gameState.playerTeam==team) and not gameState.isOnBench
     if pd then
         local pc=gameState.playerChar; local phrp=pc and pc:FindFirstChild("HumanoidRootPart")
@@ -2352,12 +2447,24 @@ local function updateAILogic(dt)
         if bot.Role.Value=="Goalkeeper" then updateGoalkeeperAI(bot,dt)
         else
             local pd=gameState.playerDribbling and (gameState.playerTeam==bot.Team.Value) and not gameState.isOnBench
+            local carrierDiff=getDiff(bot.Team.Value)
+            local isProfessionalCarrier=gameState.aiBallCarrier==bot
+                and gameState.lastTouchTeam==bot.Team.Value
+                and carrierDiff.professionalDribble
             local isSt=bot.Role.Value=="Striker"
             local sc=bot==cb and not ct and not pd
             if gameState.playerSkillActive or gameState.superSkillActive then sc=false end
             if isSt and (bot.PrimaryPart.Position-ball.Position).Magnitude>60 then sc=false end
             if gameState.gkHolding then sc=false end
-            if sc then
+            if isProfessionalCarrier then
+                updateOutfieldAI(bot,ab,cb,dt)
+                local carrierState=gameState.aiDribbleState[bot:GetDebugId()]
+                if carrierState and tick()>=(carrierState.nextDecision or 0)
+                    and not (carrierState.flickUntil and tick()<carrierState.flickUntil) then
+                    carrierState.nextDecision=tick()+0.22
+                    handleBallTouch(bot)
+                end
+            elseif sc then
                 local d=ball.Position-bot.PrimaryPart.Position
                 if d.Magnitude>3 then
                     local diff=getDiff(bot.Team.Value)
