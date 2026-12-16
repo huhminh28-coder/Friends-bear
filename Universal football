@@ -34,38 +34,12 @@ local PENALTY_BOX_DEPTH = 80
 local PENALTY_DIST = 35
 local STOPPAGE_TIME = 15
 
-local DIFFICULTY_LEVELS = {
-    [1]={name="EASY"},
-    [2]={name="NORMAL"},
-    [3]={name="HARD"},
-    [4]={name="PRO PLAYER"},
-}
-
+local DIFFICULTY_LEVELS = {[1]={name="EASY"},[2]={name="NORMAL"},[3]={name="HARD"}}
 local DIFFICULTY_PER_CATEGORY = {
-    defense = {
-        [1]={speedMul=0.7,interceptMul=0.35,skillChance=0.03},
-        [2]={speedMul=1.0,interceptMul=1.0,skillChance=0.15},
-        [3]={speedMul=1.25,interceptMul=1.8,skillChance=0.35},
-        [4]={speedMul=1.48,interceptMul=1.9,skillChance=0.82},
-    },
-    goalkeeper = {
-        [1]={gkSpeedMul=0.6,gkCatchMul=0.6,gkDiveMul=0.9},
-        [2]={gkSpeedMul=1.0,gkCatchMul=1.0,gkDiveMul=1.0},
-        [3]={gkSpeedMul=1.3,gkCatchMul=1.5,gkDiveMul=1.1},
-        [4]={gkSpeedMul=1.72,gkCatchMul=1.78,gkDiveMul=1.2},
-    },
-    attack = {
-        [1]={shotMul=0.7},
-        [2]={shotMul=1.0},
-        [3]={shotMul=1.3},
-        [4]={shotMul=1.5},
-    },
-    pass = {
-        [1]={passMul=0.6},
-        [2]={passMul=1.0},
-        [3]={passMul=1.4},
-        [4]={passMul=1.75,passCooldown=0.28,passChance=0.98},
-    },
+    defense = {[1]={speedMul=0.7,interceptMul=0.35,skillChance=0.03},[2]={speedMul=1.0,interceptMul=1.0,skillChance=0.15},[3]={speedMul=1.25,interceptMul=1.8,skillChance=0.35}},
+    goalkeeper = {[1]={gkSpeedMul=0.6,gkCatchMul=0.6},[2]={gkSpeedMul=1.0,gkCatchMul=1.0},[3]={gkSpeedMul=1.3,gkCatchMul=1.5}},
+    attack = {[1]={shotMul=0.7},[2]={shotMul=1.0},[3]={shotMul=1.3}},
+    pass = {[1]={passMul=0.6},[2]={passMul=1.0},[3]={passMul=1.4}},
 }
 
 local TOURNAMENTS = {
@@ -125,13 +99,6 @@ local gameState = {
     hasTrophy = false,
     skillBallActive = 0,
     skillBallOwner = nil,
-    physicsShotSequence = 0,
-    physicsShotData = nil,
-    proKeeperShotChecks = {},
-    aiBallCarrier = nil,
-    playerSkillCheckPending = false,
-    proGoalShotSequence = 0,
-    proGoalShotData = nil,
 }
 
 local function getPlayerAchievement(count)
@@ -204,31 +171,14 @@ end
 
 local function buildCombinedDiff(team)
     local d = (team=="Red") and gameState.redDifficulty or gameState.blueDifficulty
-    local defenseStats = DIFFICULTY_PER_CATEGORY.defense[d.defense] or DIFFICULTY_PER_CATEGORY.defense[2]
-    local goalkeeperStats = DIFFICULTY_PER_CATEGORY.goalkeeper[d.goalkeeper] or DIFFICULTY_PER_CATEGORY.goalkeeper[2]
-    local attackStats = DIFFICULTY_PER_CATEGORY.attack[d.attack] or DIFFICULTY_PER_CATEGORY.attack[2]
-    local passStats = DIFFICULTY_PER_CATEGORY.pass[d.pass] or DIFFICULTY_PER_CATEGORY.pass[2]
-
     return {
-        speedMul=defenseStats.speedMul,
-        interceptMul=defenseStats.interceptMul,
-        skillChance=math.max(
-            defenseStats.skillChance,
-            d.pass==4 and 0.72 or 0,
-            d.attack==4 and 0.72 or 0
-        ),
-        gkSpeedMul=goalkeeperStats.gkSpeedMul,
-        gkCatchMul=goalkeeperStats.gkCatchMul,
-        gkDiveMul=goalkeeperStats.gkDiveMul or 1,
-        shotMul=attackStats.shotMul,
-        passMul=passStats.passMul,
-        passCooldown=passStats.passCooldown or 1.5,
-        passChance=passStats.passChance or 0.75,
-        professionalDefense=d.defense==4,
-        professionalGoalkeeper=d.goalkeeper==4,
-        professionalAttack=d.attack==4,
-        professionalPass=d.pass==4,
-        professionalDribble=(d.defense==4 or d.attack==4 or d.pass==4),
+        speedMul=DIFFICULTY_PER_CATEGORY.defense[d.defense].speedMul,
+        interceptMul=DIFFICULTY_PER_CATEGORY.defense[d.defense].interceptMul,
+        skillChance=DIFFICULTY_PER_CATEGORY.defense[d.defense].skillChance,
+        gkSpeedMul=DIFFICULTY_PER_CATEGORY.goalkeeper[d.goalkeeper].gkSpeedMul,
+        gkCatchMul=DIFFICULTY_PER_CATEGORY.goalkeeper[d.goalkeeper].gkCatchMul,
+        shotMul=DIFFICULTY_PER_CATEGORY.attack[d.attack].shotMul,
+        passMul=DIFFICULTY_PER_CATEGORY.pass[d.pass].passMul,
     }
 end
 local function refreshDiffStats() gameState.redDiffStats=buildCombinedDiff("Red"); gameState.blueDiffStats=buildCombinedDiff("Blue") end
@@ -440,17 +390,148 @@ local function playBallKick(position, pitch)
     local s = Instance.new("Sound"); s.SoundId=BALLKICK_SOUND; s.Volume=0.6; s.Pitch=pitch or 1; s.Parent=p; s:Play()
     task.delay(5, function() if p then p:Destroy() end end)
 end
+local botAnimationStates = setmetatable({}, {__mode = "k"})
+
+local function getBotAnimationState(bot)
+    local state = botAnimationStates[bot]
+    if not state then
+        local index = bot:GetAttribute("FormationIndex") or 1
+        state = {
+            phase = 0,
+            lastPosition = nil,
+            lastUpdate = tick(),
+            lastMoveTime = 0,
+            moveSpeed = 0,
+            baseCFrame = nil,
+            action = nil,
+            actionStart = 0,
+            actionDuration = 0,
+            idleSeed = index * 0.73,
+        }
+        botAnimationStates[bot] = state
+    end
+    return state
+end
+
+local function setBotAnimation(bot, action, duration)
+    if not bot or not bot.Parent then return end
+    local state = getBotAnimationState(bot)
+    state.action = action
+    state.actionStart = tick()
+    state.actionDuration = duration or ((action == "kick") and 0.48 or 1.0)
+end
+
+local function applyBotAnimation(bot, state, now)
+    if not bot or not bot.Parent or not state.baseCFrame then return end
+    local moving = (now - state.lastMoveTime) < 0.18 and state.moveSpeed > 1.2
+    local phase = state.phase
+    local idle = math.sin(now * 2.0 + state.idleSeed)
+    local legSwing = moving and math.sin(phase) * 0.58 or math.sin(now * 1.4 + state.idleSeed) * 0.018
+    local armSwing = moving and math.sin(phase) * 0.38 or math.sin(now * 1.7 + state.idleSeed) * 0.025
+
+    local leftLegX = legSwing
+    local rightLegX = -legSwing
+    local leftArmX = -armSwing
+    local rightArmX = armSwing
+    local leftArmZ = 0
+    local rightArmZ = 0
+    local headX = idle * 0.018
+
+    if state.action then
+        local elapsed = now - state.actionStart
+        local duration = math.max(state.actionDuration, 0.01)
+        local progress = math.clamp(elapsed / duration, 0, 1)
+        if progress >= 1 then
+            state.action = nil
+        elseif state.action == "kick" then
+            local kick = math.sin(progress * math.pi) * 1.05
+            local useLeft = ((bot:GetAttribute("FormationIndex") or 1) % 2 == 0)
+            if useLeft then
+                leftLegX = kick
+                rightLegX = -0.12
+                leftArmX = -0.25
+                rightArmX = 0.48
+            else
+                rightLegX = kick
+                leftLegX = -0.12
+                rightArmX = 0.25
+                leftArmX = -0.48
+            end
+            headX = -0.08
+        elseif state.action == "celebrate" then
+            leftArmZ = -1.25 + math.sin(now * 5 + state.idleSeed) * 0.12
+            rightArmZ = 1.25 - math.sin(now * 5 + state.idleSeed) * 0.12
+            leftLegX = moving and legSwing or math.abs(math.sin(now * 5 + state.idleSeed)) * 0.18
+            rightLegX = moving and -legSwing or -math.abs(math.sin(now * 5 + state.idleSeed)) * 0.18
+            headX = -0.10
+        end
+    end
+
+    local base = state.baseCFrame
+    for _, part in ipairs(bot:GetChildren()) do
+        if part:IsA("BasePart") then
+            local offset = Vector3.new(
+                part:GetAttribute("OffX") or 0,
+                part:GetAttribute("OffY") or 0,
+                part:GetAttribute("OffZ") or 0
+            )
+            if part.Name == "LeftArm" then
+                local pivot = Vector3.new(-1, 0.7, 0)
+                part.CFrame = base * CFrame.new(pivot) * CFrame.Angles(leftArmX, 0, leftArmZ) * CFrame.new(offset - pivot)
+            elseif part.Name == "RightArm" then
+                local pivot = Vector3.new(1, 0.7, 0)
+                part.CFrame = base * CFrame.new(pivot) * CFrame.Angles(rightArmX, 0, rightArmZ) * CFrame.new(offset - pivot)
+            elseif part.Name == "LeftLeg" then
+                local pivot = Vector3.new(-0.5, -1, 0)
+                part.CFrame = base * CFrame.new(pivot) * CFrame.Angles(leftLegX, 0, 0) * CFrame.new(offset - pivot)
+            elseif part.Name == "RightLeg" then
+                local pivot = Vector3.new(0.5, -1, 0)
+                part.CFrame = base * CFrame.new(pivot) * CFrame.Angles(rightLegX, 0, 0) * CFrame.new(offset - pivot)
+            elseif part.Name == "Head" then
+                local pivot = Vector3.new(0, 1, 0)
+                part.CFrame = base * CFrame.new(pivot) * CFrame.Angles(headX, 0, 0) * CFrame.new(offset - pivot)
+            else
+                part.CFrame = base * CFrame.new(offset)
+            end
+        end
+    end
+end
+
+local function updateBotAnimations(now)
+    now = now or tick()
+    for _, teamList in ipairs({gameState.redTeam, gameState.blueTeam}) do
+        for _, bot in ipairs(teamList) do
+            local state = botAnimationStates[bot]
+            if state and state.baseCFrame then
+                applyBotAnimation(bot, state, now)
+            end
+        end
+    end
+end
+
 local function moveCharacter(bot, newTorsoPos, lookTarget)
+    local now = tick()
+    local state = getBotAnimationState(bot)
+    if state.lastPosition then
+        local dt = math.max(now - state.lastUpdate, 1 / 120)
+        local delta = newTorsoPos - state.lastPosition
+        local horizontalDistance = Vector3.new(delta.X, 0, delta.Z).Magnitude
+        state.moveSpeed = horizontalDistance / dt
+        if horizontalDistance > 0.025 then
+            state.lastMoveTime = now
+            state.phase = state.phase + dt * math.clamp(state.moveSpeed * 0.20, 2.5, 10)
+        end
+    end
+    state.lastPosition = newTorsoPos
+    state.lastUpdate = now
+
     local dir = lookTarget - newTorsoPos
-    local horizDir = Vector3.new(dir.X,0,dir.Z)
-    if horizDir.Magnitude < 0.1 then horizDir = Vector3.new(0,0,1) end
+    local horizDir = Vector3.new(dir.X, 0, dir.Z)
+    if horizDir.Magnitude < 0.1 then horizDir = Vector3.new(0, 0, 1) end
     horizDir = horizDir.Unit
     local yaw = math.atan2(-horizDir.X, -horizDir.Z)
-    local baseCFrame = CFrame.new(newTorsoPos) * CFrame.Angles(0,yaw,0)
-    for _,part in ipairs(bot:GetChildren()) do if part:IsA("BasePart") then
-        local ox=part:GetAttribute("OffX") or 0; local oy=part:GetAttribute("OffY") or 0; local oz=part:GetAttribute("OffZ") or 0
-        part.CFrame = baseCFrame * CFrame.new(ox,oy,oz)
-    end end
+    state.baseCFrame = CFrame.new(newTorsoPos) * CFrame.Angles(0, yaw, 0)
+    applyBotAnimation(bot, state, now)
 end
 local function showGoalText()
     if not gameState.goalTextLabel then return end
@@ -498,7 +579,10 @@ local function startGoalCelebration(scorer, scoringTeam)
     if gameState.goalCelebrationActive or gameState.practiceModeEnabled then return end
     gameState.goalCelebrationActive = true
     local teamList = (scoringTeam == "Red") and gameState.redTeam or gameState.blueTeam
-    
+    for _, bot in ipairs(teamList) do
+        setBotAnimation(bot, "celebrate", 10)
+    end
+
     local runners = {}
     for _, bot in ipairs(teamList) do
         if bot.PrimaryPart and bot ~= scorer then table.insert(runners, bot) end
@@ -1287,7 +1371,7 @@ end
 
 local function applyPowerShot(ball,direction,power,spin)
     ball.AssemblyLinearVelocity=direction*power+Vector3.new(0,20,0)
-    if spin and math.abs(spin)>0 then
+    if spin and spin>0 then
         local st=tick(); local sr=spin/800; local conn
         conn=RunService.Heartbeat:Connect(function(dt)
             if not ball or not ball.Parent or tick()-st>1.8 then if conn then conn:Disconnect() end return end
@@ -1308,26 +1392,6 @@ local function applyGroundPass(ball,targetPos,powerBase)
     local dir=targetPos-ball.Position; local hd=Vector3.new(dir.X,0,dir.Z); local d=hd.Magnitude
     if d<1 then return end; hd=hd.Unit
     ball.AssemblyLinearVelocity=hd*math.clamp(d*1.15+(powerBase or 0),80,220)+Vector3.new(0,12,0)
-end
-
-local function applyProfessionalPass(ball,targetPos,isThroughBall)
-    if not ball or not ball.Parent then return end
-    local dir=targetPos-ball.Position
-    local horizontal=Vector3.new(dir.X,0,dir.Z)
-    local distance=horizontal.Magnitude
-    if distance<1 then return end
-
-    local forward=horizontal.Unit
-    local horizontalSpeed=math.clamp(150+distance*1.15,205,305)
-    local lift
-    if isThroughBall then
-        lift=math.clamp(35+distance*0.15,40,68)
-    else
-        lift=math.clamp(7+distance*0.025,8,15)
-    end
-
-    ball.AssemblyLinearVelocity=forward*horizontalSpeed+Vector3.new(0,lift,0)
-    ball.AssemblyAngularVelocity=Vector3.zero
 end
 
 local function findDirectionalPassTarget()
@@ -1374,8 +1438,6 @@ local function physicsDefyingShot()
     if not hrp or not ball or not ball.Parent then return end
     if (hrp.Position-ball.Position).Magnitude>25 then return end
     gameState.playerDribbling = false
-    gameState.aiBallCarrier = nil
-    gameState.proGoalShotData = nil
     gameState.superSkillActive = false
     gameState.playerSkillActive = false
     gameState.lastScorer="player"
@@ -1386,14 +1448,6 @@ local function physicsDefyingShot()
     local target=Vector3.new(tx,ty,agz)
     gameState.lastTouchTeam=gameState.playerTeam; playBallKick(ball.Position,0.7)
     local dir=(target-ball.Position).Unit
-    gameState.physicsShotSequence=gameState.physicsShotSequence+1
-    gameState.physicsShotData={
-        id=gameState.physicsShotSequence,
-        attackingTeam=gameState.playerTeam,
-        expires=tick()+3.5,
-    }
-    gameState.proKeeperShotChecks={}
-
     ball.AssemblyLinearVelocity=dir*450+Vector3.new(0,80,0)
     ball.AssemblyAngularVelocity=Vector3.new(math.random(-50,50),math.random(-50,50),math.random(-50,50))
     task.spawn(function()
@@ -1406,16 +1460,18 @@ local function physicsDefyingShot()
             ball.AssemblyLinearVelocity=ball.AssemblyLinearVelocity+Vector3.new(0,math.sin(tick()*28)*180*(1-t)*dt,0)
         end)
     end)
-    local defendingTeam=(gameState.playerTeam=="Red") and "Blue" or "Red"
-    local goalkeeperList=(defendingTeam=="Red") and gameState.redTeam or gameState.blueTeam
-    for _,goalkeeper in ipairs(goalkeeperList) do
-        if goalkeeper.Role.Value=="Goalkeeper" and goalkeeper.PrimaryPart then
-            local goalkeeperId=goalkeeper:GetDebugId()
-            gameState.gkHoldCooldowns[goalkeeperId]=tick()+0.08
-            local currentBallPosition=gameState.ball and gameState.ball.Position or goalkeeper.PrimaryPart.Position
-            pcall(moveCharacter,goalkeeper,goalkeeper.PrimaryPart.Position,Vector3.new(currentBallPosition.X,goalkeeper.PrimaryPart.Position.Y,currentBallPosition.Z))
-        end
-    end
+    local tt=(gameState.playerTeam=="Red") and "Blue" or "Red"
+    local gkL=(tt=="Red") and gameState.redTeam or gameState.blueTeam
+    for _,gk in ipairs(gkL) do if gk.Role.Value=="Goalkeeper" and gk.PrimaryPart then
+        local gkId=gk:GetDebugId(); gameState.gkHoldCooldowns[gkId]=tick()+2.5
+        task.spawn(function() local eT=tick()+2.5
+            while tick()<eT and gk.PrimaryPart do
+                local bp=gameState.ball and gameState.ball.Position or gk.PrimaryPart.Position
+                pcall(moveCharacter, gk, gk.PrimaryPart.Position, Vector3.new(bp.X,gk.PrimaryPart.Position.Y,bp.Z))
+                task.wait(0.05)
+            end
+        end)
+    end end
 end
 
 local function activateSuperSkill()
@@ -1467,22 +1523,21 @@ local function aiAvoidOpponent(bot)
         local perp=Vector3.new(fd.Z*sd,0,-fd.X*sd)
         ball.CFrame=CFrame.new(bp+perp*4+fd*2); ball.AssemblyLinearVelocity=perp*60+fd*20+Vector3.new(0,8,0); return true
     elseif a==2 then
-        local bt,_=findBestPassTarget(bot); if bt and bt.PrimaryPart then applyLobPass(ball,bt.PrimaryPart.Position,20); return true end
+        local bt,_=findBestPassTarget(bot); if bt and bt.PrimaryPart then setBotAnimation(bot, "kick", 0.42); applyLobPass(ball,bt.PrimaryPart.Position,20); return true end
     else
-        local bt,_=findBestPassTarget(bot); if bt and bt.PrimaryPart then applyGroundPass(ball,bt.PrimaryPart.Position,20); return true end
+        local bt,_=findBestPassTarget(bot); if bt and bt.PrimaryPart then setBotAnimation(bot, "kick", 0.42); applyGroundPass(ball,bt.PrimaryPart.Position,20); return true end
     end
     return false
 end
 
 local function useSkill(bot,team)
     local ball=gameState.ball; if not ball or not ball.Parent or not bot.PrimaryPart then return false end
+    setBotAnimation(bot, "kick", 0.48)
     local bp=bot.PrimaryPart.Position
     local fwd=(team=="Red") and Vector3.new(0,0,1) or Vector3.new(0,0,-1)
     
     ball.CFrame=CFrame.new(bp+fwd*3+Vector3.new(0,2,0))
-    local diff=getDiff(team)
-    local skillBoost=(diff and diff.professionalDribble) and 1.28 or 1
-    ball.AssemblyLinearVelocity=fwd*90*skillBoost + Vector3.new(0,8,0)
+    ball.AssemblyLinearVelocity=fwd*90 + Vector3.new(0,8,0)
     ball.AssemblyAngularVelocity=Vector3.zero
     
     gameState.lastTouchTeam=team
@@ -1491,9 +1546,8 @@ local function useSkill(bot,team)
     
     local bid=bot:GetDebugId()
     gameState.aiSkillActive[bid]=tick()+1.5
-    gameState.skillBallActive=tick()+((diff and diff.professionalDribble) and 1.0 or 0.7)
+    gameState.skillBallActive=tick()+0.7
     gameState.skillBallOwner=bot
-    gameState.aiBallCarrier=bot
     
     playBallKick(ball.Position,1.2)
     
@@ -1513,271 +1567,51 @@ local function useSkill(bot,team)
     return true
 end
 
-local function findNearestPressingOpponent(bot)
-    if not bot or not bot.PrimaryPart then return nil, math.huge, false end
-    local team=bot.Team.Value
-    local opponentTeam=(team=="Red") and "Blue" or "Red"
-    local opponents=(opponentTeam=="Red") and gameState.redTeam or gameState.blueTeam
-    local carrierPosition=bot.PrimaryPart.Position
-    local bestPart=nil
-    local bestDistance=math.huge
-    local bestIsPlayer=false
-
-    local function consider(part,isPlayer)
-        if not part then return end
-        local offset=carrierPosition-part.Position
-        local distance=offset.Magnitude
-        if distance<bestDistance then
-            local velocity=part.AssemblyLinearVelocity
-            local rushing=false
-            if distance>0.1 and velocity.Magnitude>7 then
-                rushing=velocity.Unit:Dot(offset.Unit)>0.15
-            end
-            if distance<18 or (rushing and distance<30) then
-                bestPart=part
-                bestDistance=distance
-                bestIsPlayer=isPlayer
-            end
-        end
-    end
-
-    for _,opponent in ipairs(opponents) do
-        if opponent~=bot and opponent.PrimaryPart and opponent.Role.Value~="Goalkeeper" then
-            consider(opponent.PrimaryPart,false)
-        end
-    end
-
-    if gameState.playerTeam==opponentTeam and not gameState.isOnBench then
-        local character=gameState.playerChar
-        consider(character and character:FindFirstChild("HumanoidRootPart"),true)
-    end
-
-    return bestPart,bestDistance,bestIsPlayer
-end
-
 local function aiDribble(bot)
-    local ball=gameState.ball
-    if not ball or not ball.Parent or not bot.PrimaryPart then return false end
-
-    local bid=bot:GetDebugId()
-    local bp=bot.PrimaryPart.Position
-    local ballDistance=(bp-ball.Position).Magnitude
-    if ballDistance>20 then return false end
-
-    local team=bot.Team.Value
-    local opponentTeam=(team=="Red") and "Blue" or "Red"
-    local diff=getDiff(team)
-    local attackDirection=Vector3.new(0,0,(team=="Red") and 1 or -1)
-    local state=gameState.aiDribbleState[bid]
-    if not state then
-        state={active=false,nextPressCheck=0,nextDecision=0}
-        gameState.aiDribbleState[bid]=state
+    local ball=gameState.ball; if not ball or not ball.Parent or not bot.PrimaryPart then return false end
+    local bid=bot:GetDebugId(); local bp=bot.PrimaryPart.Position
+    local dtb=(bp-ball.Position).Magnitude; if dtb>20 then return false end
+    local team=bot.Team.Value; local diff=getDiff(team)
+    if dtb<12 then if aiAvoidOpponent(bot) then gameState.aiDribbleState[bid]={active=true}; return true end end
+    local agz=(team=="Red") and (MAP_POS.Z+PITCH_LENGTH/2) or (MAP_POS.Z-PITCH_LENGTH/2)
+    local ol=(team=="Red") and gameState.blueTeam or gameState.redTeam
+    local nod=math.huge
+    for _,opp in ipairs(ol) do if opp.PrimaryPart then local d=(opp.PrimaryPart.Position-bp).Magnitude; if d<nod then nod=d end end end
+    if nod<12 and math.random()<diff.skillChance and not gameState.aiSkillActive[bid] then if useSkill(bot,team) then return true end end
+    local bs=gameState.aiDribbleState[bid]
+    if not bs or not bs.active or dtb>8 then
+        local tp=bp+(Vector3.new(MAP_POS.X,MAP_POS.Y,agz)-bp).Unit*5
+        ball.CFrame=CFrame.new(tp+Vector3.new(0,2,0)); ball.AssemblyLinearVelocity=Vector3.zero; ball.AssemblyAngularVelocity=Vector3.zero
+        gameState.aiDribbleState[bid]={active=true}; gameState.lastTouchTeam=team; playBallTouchSound(); return true
     end
-
-    -- Do not pull the ball back while a flick is still airborne.
-    if state.flickUntil and tick()<state.flickUntil then
-        gameState.aiBallCarrier=bot
-        gameState.lastTouchTeam=team
-        return true
-    end
-
-    local pressingPart,pressingDistance,pressingIsPlayer=findNearestPressingOpponent(bot)
-    if diff.professionalDribble and pressingPart and pressingDistance<30
-        and tick()>=(state.nextPressCheck or 0)
-        and (not gameState.aiSkillActive[bid] or tick()>=gameState.aiSkillActive[bid]) then
-
-        state.nextPressCheck=tick()+1.15
-        if math.random()<=0.80 then
-            if useSkill(bot,team) then
-                -- Scoop the ball over the pressing opponent, then run onto its landing point.
-                local toPress=pressingPart.Position-bp
-                local flatToPress=Vector3.new(toPress.X,0,toPress.Z)
-                if flatToPress.Magnitude<0.1 then flatToPress=attackDirection end
-                local towardPress=flatToPress.Unit
-                local forwardDot=math.max(towardPress:Dot(attackDirection),0)
-                local flickDirection
-                if forwardDot>0.35 then
-                    flickDirection=(towardPress*0.62+attackDirection*0.78).Unit
-                else
-                    local side=Vector3.new(-towardPress.Z,0,towardPress.X)
-                    if side.Magnitude<0.1 then side=Vector3.new(1,0,0) end
-                    if (bp.X-pressingPart.Position.X)<0 then side=-side end
-                    flickDirection=(attackDirection*0.82+side.Unit*0.28).Unit
-                end
-                local flickStart=bp+flickDirection*2.8+Vector3.new(0,-1.0,0)
-                ball.CFrame=CFrame.new(flickStart)
-                ball.CanCollide=true
-                ball.AssemblyLinearVelocity=flickDirection*42+Vector3.new(0,68,0)
-                ball.AssemblyAngularVelocity=Vector3.new(0,math.random(-12,12),0)
-
-                state.active=true
-                state.lastSkillTime=tick()
-                state.flickUntil=tick()+0.68
-                state.flickTarget=bp+flickDirection*27
-                state.dribbleDirection=flickDirection
-                state.nextDecision=tick()+0.72
-                gameState.aiBallCarrier=bot
-                gameState.lastTouchTeam=team
-                gameState.lastScorer=bot
-                gameState.lastScorerTeam=team
-                return true
-            end
-        else
-            -- The 20% failed-skill outcome allows the pressing opponent to win possession.
-            local opponentPosition=pressingPart.Position
-            ball.CFrame=CFrame.new(opponentPosition+Vector3.new(0,2,0))
-            ball.AssemblyLinearVelocity=Vector3.new(0,6,0)
-            ball.AssemblyAngularVelocity=Vector3.zero
-            ball.CanCollide=true
-            gameState.lastTouchTeam=opponentTeam
-            gameState.lastScorer=pressingIsPlayer and "opponent" or nil
-            gameState.lastScorerTeam=opponentTeam
-            gameState.aiBallCarrier=nil
-            gameState.aiDribbleState[bid]=nil
-            gameState.skillBallActive=0
-            gameState.skillBallOwner=nil
-            playBallTouchSound()
-            return true
-        end
-    end
-
-    if not diff.professionalDribble and ballDistance<12 then
-        if aiAvoidOpponent(bot) then
-            state.active=true
-            gameState.aiBallCarrier=bot
-            return true
-        end
-    end
-
-    local facing=bot.PrimaryPart.CFrame.LookVector
-    local dribbleDirection=Vector3.new(facing.X,0,facing.Z)
-    if dribbleDirection.Magnitude<0.1 or dribbleDirection.Unit:Dot(attackDirection)<0.2 then
-        dribbleDirection=attackDirection
-    end
-    dribbleDirection=dribbleDirection.Unit
-
-    if not state.active or ballDistance>8 then
-        -- First touch is short and controlled, matching the player's dribble distance.
-        local firstTouch=bp+dribbleDirection*3.6+Vector3.new(0,-1.0,0)
-        ball.CFrame=CFrame.new(firstTouch)
-        ball.AssemblyLinearVelocity=Vector3.zero
-        ball.AssemblyAngularVelocity=Vector3.zero
-        ball.CanCollide=true
-        state.active=true
-        state.dribbleDirection=dribbleDirection
-        gameState.lastTouchTeam=team
-        gameState.aiBallCarrier=bot
-        playBallTouchSound()
-        return true
-    end
-
-    -- Keep the ball close to the bot's feet. The carrier update maintains this offset every frame.
-    state.dribbleDirection=dribbleDirection
-    state.active=true
-    ball.CFrame=CFrame.new(bp+dribbleDirection*3.6+Vector3.new(0,-1.0,0))
-    ball.AssemblyLinearVelocity=Vector3.zero
-    ball.AssemblyAngularVelocity=Vector3.zero
-    ball.CanCollide=true
-    gameState.lastTouchTeam=team
-    gameState.aiBallCarrier=bot
-    gameState.lastScorer=bot
-    gameState.lastScorerTeam=team
-    return true
+    local ad=Vector3.new(0,0,(team=="Red") and 1 or -1)
+    local so=math.random(-30,30)/100
+    local pd=(ad+Vector3.new(1,0,0)*so).Unit
+    ball.AssemblyLinearVelocity=pd*55+Vector3.new(0,5,0)
+    gameState.lastTouchTeam=team; playBallTouchSound(); gameState.aiDribbleState[bid]={active=true}; return true
 end
 
-local function aiShootBall(bot, shotMult, unstoppable)
+local function aiShootBall(bot, shotMult)
     shotMult = shotMult or 1.0
-    local ball=gameState.ball
-    if not ball or not ball.Parent or not bot.PrimaryPart then return end
-
-    local team=bot.Team.Value
-    local diff=getDiff(team)
-    local attackingGoalZ=(team=="Red") and (MAP_POS.Z+PITCH_LENGTH/2) or (MAP_POS.Z-PITCH_LENGTH/2)
-    local goalPosition=Vector3.new(MAP_POS.X,MAP_POS.Y,attackingGoalZ)
-    local distanceToGoal=(bot.PrimaryPart.Position-goalPosition).Magnitude
-    local powerScale=diff.shotMul*shotMult
-
-    gameState.lastTouchTeam=team
-    gameState.lastScorer=bot
-    gameState.lastScorerTeam=team
-    gameState.aiBallCarrier=nil
-    if not unstoppable then gameState.proGoalShotData=nil end
+    local ball=gameState.ball; if not ball or not ball.Parent or not bot.PrimaryPart then return end
+    setBotAnimation(bot, "kick", 0.48)
+    local team=bot.Team.Value; local diff=getDiff(team)
+    local agz=(team=="Red") and (MAP_POS.Z+PITCH_LENGTH/2) or (MAP_POS.Z-PITCH_LENGTH/2)
+    local dtg=(bot.PrimaryPart.Position-Vector3.new(MAP_POS.X,MAP_POS.Y,agz)).Magnitude
+    gameState.lastTouchTeam=team; gameState.lastScorer=bot; gameState.lastScorerTeam=team
     playBallTouchSound()
-
-    if diff.professionalAttack then
-        local targetX
-        local targetY
-        local opponentTeam=(team=="Red") and gameState.blueTeam or gameState.redTeam
-        local goalkeeperX=MAP_POS.X
-        for _,opponent in ipairs(opponentTeam) do
-            if opponent.Role.Value=="Goalkeeper" and opponent.PrimaryPart then
-                goalkeeperX=opponent.PrimaryPart.Position.X
-                break
-            end
-        end
-
-        local shotSide
-        if bot.PrimaryPart.Position.X>=goalkeeperX then
-            shotSide=-1
-        else
-            shotSide=1
-        end
-
-        if unstoppable then
-            targetX=MAP_POS.X+shotSide*(GOAL_WIDTH/2-1)
-            targetY=MAP_POS.Y+GOAL_HEIGHT-2
-            gameState.proGoalShotSequence=gameState.proGoalShotSequence+1
-            gameState.proGoalShotData={
-                id=gameState.proGoalShotSequence,
-                attackingTeam=team,
-                expires=tick()+3.0,
-            }
-        elseif math.random()<0.38 then
-            targetX=MAP_POS.X+shotSide*(GOAL_WIDTH/2-2)
-            targetY=MAP_POS.Y+GOAL_HEIGHT-math.random(3,6)
-            gameState.proGoalShotData=nil
-        else
-            targetX=MAP_POS.X+math.random(-math.floor(GOAL_WIDTH/2-7),math.floor(GOAL_WIDTH/2-7))
-            targetY=MAP_POS.Y+math.random(14,GOAL_HEIGHT-4)
-            gameState.proGoalShotData=nil
-        end
-
-        local target=Vector3.new(targetX,targetY,attackingGoalZ)
-        local direction=(target-ball.Position).Unit
-        local shotPower=unstoppable and (math.random(500,570)*powerScale) or (math.random(430,520)*powerScale)
-        local spin=unstoppable and 0 or (math.random(120,260)*(targetX>=MAP_POS.X and 1 or -1))
-
-        if distanceToGoal>250 and math.random()<0.2 and not unstoppable then
-            applyKnuckleball(ball,direction,math.random(440,540)*powerScale)
-        else
-            applyPowerShot(ball,direction,shotPower,spin)
-        end
-        return
-    end
-
-    local side=(math.random(1,2)==1) and -1 or 1
-    local tx=MAP_POS.X+side*(GOAL_WIDTH/2-5)
-    local ty=MAP_POS.Y+GOAL_HEIGHT-6
-    local target=Vector3.new(tx,ty,attackingGoalZ)
-    local direction=(target-ball.Position).Unit
-    local shotType=math.random(1,100)
-
-    if distanceToGoal>250 then
-        if shotType<=60 then
-            applyPowerShot(ball,direction,math.random(280,380)*powerScale,math.random(-150,150))
-        elseif shotType<=85 then
-            applyKnuckleball(ball,direction,math.random(380,480)*powerScale)
-        else
-            ball.AssemblyLinearVelocity=direction*180*powerScale+Vector3.new(0,100,0)
-        end
+    local st=math.random(1,100)
+    local tx=MAP_POS.X+((math.random(1,2)==1) and -1 or 1)*(GOAL_WIDTH/2-5)
+    local ty=GOAL_HEIGHT-6; local ap=Vector3.new(tx,MAP_POS.Y+ty,agz)
+    local bp=diff.shotMul * shotMult
+    if dtg>250 then
+        if st<=60 then applyPowerShot(ball,(ap-ball.Position).Unit,math.random(280,380)*bp,math.random(-150,150))
+        elseif st<=85 then applyKnuckleball(ball,(ap-ball.Position).Unit,math.random(380,480)*bp)
+        else ball.AssemblyLinearVelocity=(ap-ball.Position).Unit*180*bp+Vector3.new(0,100,0) end
     else
-        if shotType<=50 then
-            applyPowerShot(ball,direction,math.random(280,380)*powerScale,math.random(-200,200))
-        elseif shotType<=85 then
-            applyKnuckleball(ball,direction,math.random(420,550)*powerScale)
-        else
-            ball.AssemblyLinearVelocity=direction*150*powerScale+Vector3.new(0,80,0)
-        end
+        if st<=50 then applyPowerShot(ball,(ap-ball.Position).Unit,math.random(280,380)*bp,math.random(-200,200))
+        elseif st<=85 then applyKnuckleball(ball,(ap-ball.Position).Unit,math.random(420,550)*bp)
+        else ball.AssemblyLinearVelocity=(ap-ball.Position).Unit*150*bp+Vector3.new(0,80,0) end
     end
 end
 
@@ -1845,50 +1679,6 @@ function findBestPassTarget(bot)
     return best, pt
 end
 
-local function shouldUseProfessionalLobPass(bot, receiver, receiverPart, passType)
-    if not bot or not bot.PrimaryPart or not receiverPart then return false end
-    if passType~="ThroughBall" and passType~="LobPass" then return false end
-
-    local ball=gameState.ball
-    if not ball or not ball.Parent then return false end
-    local team=bot.Team.Value
-    local attackDirection=(team=="Red") and 1 or -1
-    local receiverPosition=receiverPart.Position
-    local offset=receiverPosition-ball.Position
-    local distance=Vector3.new(offset.X,0,offset.Z).Magnitude
-    local forwardProgress=(receiverPosition.Z-ball.Position.Z)*attackDirection
-    if distance<75 or distance>260 or forwardProgress<28 then return false end
-
-    local opponentTeam=(team=="Red") and gameState.blueTeam or gameState.redTeam
-    local nearestOpponent=math.huge
-    for _,opponent in ipairs(opponentTeam) do
-        if opponent.PrimaryPart and opponent.Role.Value~="Goalkeeper" then
-            local separation=(opponent.PrimaryPart.Position-receiverPosition).Magnitude
-            if separation<nearestOpponent then nearestOpponent=separation end
-        end
-    end
-
-    local requiredSpace=(passType=="ThroughBall") and 24 or 34
-    if nearestOpponent<requiredSpace then return false end
-
-    if receiver=="PLAYER" then
-        local velocity=receiverPart.AssemblyLinearVelocity
-        if velocity.Magnitude>5 then
-            local forwardSpeed=velocity:Dot(Vector3.new(0,0,attackDirection))
-            if forwardSpeed<0 then return false end
-        end
-    elseif receiver and receiver.PrimaryPart then
-        local velocity=receiver.PrimaryPart.AssemblyLinearVelocity
-        if velocity.Magnitude>5 then
-            local forwardSpeed=velocity:Dot(Vector3.new(0,0,attackDirection))
-            if forwardSpeed<0 then return false end
-        end
-    end
-
-    local loftChance=(passType=="ThroughBall") and 0.55 or 0.30
-    return math.random()<loftChance
-end
-
 local function handleBallTouch(bot)
     if gameState.gkHolding then return end
     if gameState.playerSkillActive and bot.Role.Value~="Goalkeeper" then return end
@@ -1907,53 +1697,22 @@ local function handleBallTouch(bot)
     
     local ol=(team=="Red") and gameState.blueTeam or gameState.redTeam
     local nearestOppDist = math.huge
+    local fwdDir = (team=="Red") and Vector3.new(0,0,1) or Vector3.new(0,0,-1)
     for _,opp in ipairs(ol) do
         if opp.PrimaryPart and opp.Role.Value~="Goalkeeper" then
             local toOpp = opp.PrimaryPart.Position - bp
             local horizToOpp = Vector3.new(toOpp.X, 0, toOpp.Z)
             local d = horizToOpp.Magnitude
-            local opponentVelocity=opp.PrimaryPart.AssemblyLinearVelocity
-            local rushing=d>0.1 and d<30 and opponentVelocity.Magnitude>7
-                and opponentVelocity.Unit:Dot(-horizToOpp.Unit)>0.15
-            if d<20 or rushing then
-                if d<nearestOppDist then nearestOppDist=d end
-            end
-        end
-    end
-    if gameState.playerChar and gameState.playerTeam~=team and not gameState.isOnBench then
-        local playerRoot=gameState.playerChar:FindFirstChild("HumanoidRootPart")
-        if playerRoot then
-            local toPlayer=playerRoot.Position-bp
-            local horizontalToPlayer=Vector3.new(toPlayer.X,0,toPlayer.Z)
-            local playerDistance=horizontalToPlayer.Magnitude
-            local playerVelocity=playerRoot.AssemblyLinearVelocity
-            local playerRushing=playerDistance>0.1 and playerDistance<30 and playerVelocity.Magnitude>7
-                and playerVelocity.Unit:Dot(-horizontalToPlayer.Unit)>0.15
-            if playerDistance<20 or playerRushing then
-                nearestOppDist=math.min(nearestOppDist,playerDistance)
+            if d < 20 and horizToOpp.Unit:Dot(fwdDir) > 0.5 then
+                if d < nearestOppDist then nearestOppDist = d end
             end
         end
     end
     
-    if diff.professionalAttack and nearestOppDist<12 and dtg<320 and csn then
-        if math.random()<0.20 then
-            aiShootBall(bot,shotMult,true)
-            gameState.passCooldowns[bid]=tick()+1.0
-            return
-        end
-    end
-
-    if diff.professionalDribble and dtb<18 and nearestOppDist<30 and csn and (not gameState.aiSkillActive[bid] or tick()>=gameState.aiSkillActive[bid]) then
-        if aiDribble(bot) then
-            gameState.passCooldowns[bid]=tick()+0.75
-            return
-        end
-    end
-
-    if nearestOppDist < 18 and (role == "Midfielder" or role == "Striker") and (not gameState.aiSkillActive[bid] or tick()>=gameState.aiSkillActive[bid]) then
-        if math.random() < math.min(diff.skillChance * 2,0.9) then
+    if nearestOppDist < 18 and (role == "Midfielder" or role == "Striker") and not gameState.aiSkillActive[bid] then
+        if math.random() < diff.skillChance * 2 then
             if useSkill(bot, team) then
-                gameState.passCooldowns[bid]=tick()+(diff.professionalPass and 0.28 or 1.0)
+                gameState.passCooldowns[bid]=tick()+1.0
                 return
             end
         end
@@ -1981,22 +1740,10 @@ local function handleBallTouch(bot)
             tp = t.PrimaryPart.Position
         end
         if tp then
-            local passProb=diff.professionalPass and diff.passChance or (0.75*passMult)
-            if math.random()<math.min(passProb,1.0) then
-                if diff.professionalPass then
-                    local receiverPart=(t=="PLAYER") and (gameState.playerChar and gameState.playerChar:FindFirstChild("HumanoidRootPart")) or (t.PrimaryPart)
-                    local isLob=shouldUseProfessionalLobPass(bot,t,receiverPart,pt)
-                    local passTarget=tp
-                    if isLob and pt=="ThroughBall" then
-                        local throughDirection=Vector3.new(0,0,(team=="Red") and 1 or -1)
-                        local leadDistance=math.clamp((tp-ball.Position).Magnitude*0.18,24,58)
-                        passTarget=tp+throughDirection*leadDistance
-                    elseif isLob and pt=="LobPass" then
-                        local leadDirection=Vector3.new(0,0,(team=="Red") and 1 or -1)
-                        passTarget=tp+leadDirection*18
-                    end
-                    applyProfessionalPass(ball,passTarget,isLob)
-                elseif pt=="ThroughBall" then
+            local passProb = 0.75 * passMult
+            if math.random() < math.min(passProb, 1.0) then
+                setBotAnimation(bot, "kick", 0.42)
+                if pt=="ThroughBall" then
                     local td=Vector3.new(0,0,(team=="Red") and 1 or -1)
                     applyGroundPass(ball,tp+td*40,20*passMult)
                 elseif pt=="Short" then
@@ -2006,21 +1753,19 @@ local function handleBallTouch(bot)
                 else
                     applyLobPass(ball,tp,20*passMult)
                 end
-                gameState.aiBallCarrier=nil
-                gameState.aiDribbleState[bid]=nil
-                gameState.passCooldowns[bid]=tick()+(diff.professionalPass and diff.passCooldown or 1.5)
+                gameState.passCooldowns[bid]=tick()+1.5
                 return
             end
         end
     end
     
-    if dtb<15 and dtg>200 and csn then
+    if dtb<15 and dtg>200 then
         if aiDribble(bot) then gameState.passCooldowns[bid]=tick()+0.8 return end
     end
     
     local d=(Vector3.new(MAP_POS.X,MAP_POS.Y,agz)-ball.Position).Unit
     ball.AssemblyLinearVelocity=d*100*diff.passMul
-    gameState.passCooldowns[bid]=tick()+(diff.professionalPass and diff.passCooldown or 0.8)
+    gameState.passCooldowns[bid]=tick()+0.8
 end
 
 local function goalkeeperPassBall(gk,ball,team)
@@ -2050,6 +1795,7 @@ local function goalkeeperPassBall(gk,ball,team)
     end end
     if bt then
         local tp=bt.part.Position
+        setBotAnimation(gk, "kick", 0.42)
         if (tp-ball.Position).Magnitude>150 then applyLobPass(ball,tp,30) else applyGroundPass(ball,tp,20) end
         gameState.lastTouchTeam=team
     else
@@ -2061,21 +1807,6 @@ end
 local function updateGoalkeeperAI(gk,dt)
     local ball=gameState.ball; if not ball or not ball.Parent or not gk.PrimaryPart then return end
     local gkId=gk:GetDebugId(); local team=gk.Team.Value; local diff=getDiff(team)
-    local professionalGoalkeeper=diff.professionalGoalkeeper
-    local proShotData=gameState.proGoalShotData
-    local isProUnstoppableShot=proShotData and proShotData.attackingTeam~=team and tick()<proShotData.expires
-    for _,part in ipairs(gk:GetChildren()) do
-        if part:IsA("BasePart") then
-            local originalCollision=part:GetAttribute("ProShotOriginalCollision")
-            if isProUnstoppableShot then
-                if originalCollision==nil then part:SetAttribute("ProShotOriginalCollision",part.CanCollide) end
-                part.CanCollide=false
-            elseif originalCollision~=nil then
-                part.CanCollide=originalCollision
-                part:SetAttribute("ProShotOriginalCollision",nil)
-            end
-        end
-    end
     local gkSpeed=GK_SPEED*diff.gkSpeedMul
     local glz=(team=="Red") and (MAP_POS.Z-PITCH_LENGTH/2+12) or (MAP_POS.Z+PITCH_LENGTH/2-12)
     local minX=MAP_POS.X-GOAL_WIDTH/2-5; local maxX=MAP_POS.X+GOAL_WIDTH/2+5
@@ -2103,17 +1834,10 @@ local function updateGoalkeeperAI(gk,dt)
     end
     local speed=gkSpeed
     if appr then
-        if ttg<0.8 then speed=gkSpeed*(professionalGoalkeeper and 9 or 7)
-        elseif ttg<1.5 then speed=gkSpeed*(professionalGoalkeeper and 6.5 or 5)
-        elseif ttg<3 then speed=gkSpeed*(professionalGoalkeeper and 3.2 or 2.5) end
+        if ttg<0.8 then speed=gkSpeed*7 elseif ttg<1.5 then speed=gkSpeed*5 elseif ttg<3 then speed=gkSpeed*2.5 end
     end
     local jh=0
-    local maxDiveHeight=professionalGoalkeeper and 34 or 24
-    if appr then
-        local tj=py-MAP_POS.Y-8
-        if tj>0 then jh=math.clamp(tj,0,maxDiveHeight-2) end
-        if ttg<0.6 then jh=math.clamp(jh+3,0,maxDiveHeight) end
-    end
+    if appr then local tj=py-MAP_POS.Y-8; if tj>0 then jh=math.clamp(tj,0,22) end; if ttg<0.6 then jh=math.clamp(jh+3,0,24) end end
     local tY=TORSO_Y+jh; local gp=gk.PrimaryPart.Position
     local dir=Vector3.new(tX,tY,tZ)-gp; local dtb=(gp-bp).Magnitude
     if dtb>4 and dir.Magnitude>0.3 then
@@ -2124,72 +1848,35 @@ local function updateGoalkeeperAI(gk,dt)
         local ny=gp.Y+((TORSO_Y+jh)-gp.Y)*0.15
         pcall(moveCharacter, gk, Vector3.new(gp.X,ny,gp.Z), Vector3.new(bp.X,ny,bp.Z))
     end
-    local diveMul=diff.gkDiveMul or 1
-    local cr=8*diff.gkCatchMul*diveMul
-    if bp.Y>MAP_POS.Y+12 then cr=11*diff.gkCatchMul*diveMul end
-    if bp.Y>MAP_POS.Y+20 then cr=13*diff.gkCatchMul*diveMul end
-
-    local physicsShotData=gameState.physicsShotData
-    local isProfessionalPhysicsSave=professionalGoalkeeper
-        and physicsShotData
-        and physicsShotData.attackingTeam~=team
-        and tick()<physicsShotData.expires
-    local professionalSaveFailed=false
-
-    if dtb<cr and tick()>=cdEnd and not isProUnstoppableShot then
-        if isProfessionalPhysicsSave then
-            local checkKey=tostring(physicsShotData.id)..":"..gkId
-            if not gameState.proKeeperShotChecks[checkKey] then
-                gameState.proKeeperShotChecks[checkKey]=true
-                if math.random()<0.38 then
-                    local clearDirection=(team=="Red") and 1 or -1
-                    local lateral=math.clamp((bp.X-gp.X)*6,-135,135)
-                    ball.AssemblyLinearVelocity=Vector3.new(lateral,math.random(90,145),clearDirection*math.random(180,255))
-                    ball.AssemblyAngularVelocity=Vector3.new(math.random(-25,25),math.random(-25,25),math.random(-25,25))
-                    gameState.ballIsCurving=false
-                    gameState.lastTouchTeam=team
-                    gameState.gkHoldCooldowns[gkId]=tick()+0.9
-                    gameState.physicsShotData=nil
-                    playBallKick(ball.Position,0.85)
-                    return
-                else
-                    professionalSaveFailed=true
-                end
-            else
-                professionalSaveFailed=true
-            end
-        end
-
-        if not professionalSaveFailed then
-            local bHigh=bp.Y>MAP_POS.Y+16
-            local bKnuckle=gameState.ballIsCurving and bSpeed>300
-            local sP,sC=false,false
-            if bKnuckle or bHigh then
-                if professionalGoalkeeper and math.random()<0.28 then sC=true else sP=true end
-            else
-                sC=true
-            end
-            if diff.gkCatchMul<0.8 and math.random()<0.5 then sC=false; sP=true end
-            if sC then
-                ball.AssemblyLinearVelocity=Vector3.zero; ball.AssemblyAngularVelocity=Vector3.zero
-                gameState.ballIsCurving=false; gameState.lastTouchTeam=team; playBallTouchSound()
-                gameState.gkHolding=true; gameState.gkHoldingTeam=team; gameState.gkHoldCooldowns[gkId]=tick()+3.0
-                task.spawn(function()
-                    task.wait(2.0)
-                    if not ball or not ball.Parent then gameState.gkHolding=false; gameState.gkHoldingTeam=nil; return end
-                    goalkeeperPassBall(gk,ball,team)
-                    gameState.gkHolding=false; gameState.gkHoldingTeam=nil
-                end)
-            elseif sP then
-                local pd=Vector3.new(bp.X-gp.X,0,bp.Z-gp.Z)
-                if pd.Magnitude<1 then pd=Vector3.new(0,0,1) end; pd=pd.Unit
-                local pp=math.clamp(bSpeed*0.6,100,220)
-                ball.AssemblyLinearVelocity=pd*pp+Vector3.new(0,120,0)
-                ball.AssemblyAngularVelocity=Vector3.new(math.random(-30,30),math.random(-30,30),math.random(-30,30))
-                playBallKick(ball.Position,math.random(70,85)/100)
-                gameState.ballIsCurving=false; gameState.lastTouchTeam=team
-                gameState.gkHoldCooldowns[gkId]=tick()+0.8
-            end
+    local cr=8*diff.gkCatchMul
+    if bp.Y>MAP_POS.Y+12 then cr=11*diff.gkCatchMul end
+    if bp.Y>MAP_POS.Y+20 then cr=13*diff.gkCatchMul end
+    if dtb<cr and tick()>=cdEnd then
+        local bHigh=bp.Y>MAP_POS.Y+16
+        local bKnuckle=gameState.ballIsCurving and bSpeed>300
+        local sP,sC=false,false
+        if bKnuckle or bHigh then sP=true else sC=true end
+        if diff.gkCatchMul<0.8 and math.random()<0.5 then sC=false; sP=true end
+        if sC then
+            ball.AssemblyLinearVelocity=Vector3.zero; ball.AssemblyAngularVelocity=Vector3.zero
+            gameState.ballIsCurving=false; gameState.lastTouchTeam=team; playBallTouchSound()
+            gameState.gkHolding=true; gameState.gkHoldingTeam=team; gameState.gkHoldCooldowns[gkId]=tick()+3.0
+            task.spawn(function()
+                task.wait(2.0)
+                if not ball or not ball.Parent then gameState.gkHolding=false; gameState.gkHoldingTeam=nil; return end
+                goalkeeperPassBall(gk,ball,team)
+                gameState.gkHolding=false; gameState.gkHoldingTeam=nil
+            end)
+        elseif sP then
+            setBotAnimation(gk, "kick", 0.42)
+            local pd=Vector3.new(bp.X-gp.X,0,bp.Z-gp.Z)
+            if pd.Magnitude<1 then pd=Vector3.new(0,0,1) end; pd=pd.Unit
+            local pp=math.clamp(bSpeed*0.6,100,220)
+            ball.AssemblyLinearVelocity=pd*pp+Vector3.new(0,120,0)
+            ball.AssemblyAngularVelocity=Vector3.new(math.random(-30,30),math.random(-30,30),math.random(-30,30))
+            playBallKick(ball.Position,math.random(70,85)/100)
+            gameState.ballIsCurving=false; gameState.lastTouchTeam=team
+            gameState.gkHoldCooldowns[gkId]=tick()+0.8
         end
     end
 end
@@ -2212,62 +1899,6 @@ local function updateOutfieldAI(bot,allBots,closestBot,dt)
         if d.Magnitude>3 then local np=bp+d.Unit*aspd*dt; pcall(moveCharacter, bot, Vector3.new(np.X,TORSO_Y,np.Z), Vector3.new(np.X,np.Y,np.Z+d.Unit.Z)) end
         return
     end
-
-    -- Professional carrier movement: close-control the ball at the feet while advancing.
-    if gameState.aiBallCarrier==bot and gameState.lastTouchTeam==team and diff.professionalDribble then
-        local carrierId=bot:GetDebugId()
-        local state=gameState.aiDribbleState[carrierId]
-        if not state then
-            state={active=true,nextPressCheck=0,nextDecision=0}
-            gameState.aiDribbleState[carrierId]=state
-        end
-
-        local flickActive=state.flickUntil and tick()<state.flickUntil
-        local moveDirection
-        local targetPosition
-        if flickActive and state.flickTarget then
-            local toLanding=state.flickTarget-bp
-            local flatLanding=Vector3.new(toLanding.X,0,toLanding.Z)
-            moveDirection=(flatLanding.Magnitude>0.1) and flatLanding.Unit or Vector3.new(0,0,(team=="Red") and 1 or -1)
-            targetPosition=state.flickTarget
-        else
-            local defaultDirection=Vector3.new(0,0,(team=="Red") and 1 or -1)
-            moveDirection=state.dribbleDirection or defaultDirection
-            moveDirection=Vector3.new(moveDirection.X,0,moveDirection.Z)
-            if moveDirection.Magnitude<0.1 then moveDirection=defaultDirection end
-            moveDirection=moveDirection.Unit
-            targetPosition=bp+moveDirection*18
-        end
-
-        local delta=targetPosition-bp
-        local horizontalDelta=Vector3.new(delta.X,0,delta.Z)
-        local newPosition=bp
-        if horizontalDelta.Magnitude>0.5 then
-            local step=math.min(horizontalDelta.Magnitude,aspd*dt*(flickActive and 1.08 or 1.0))
-            newPosition=bp+horizontalDelta.Unit*step
-        end
-        newPosition=Vector3.new(
-            math.clamp(newPosition.X,MAP_POS.X-PITCH_WIDTH/2+8,MAP_POS.X+PITCH_WIDTH/2-8),
-            TORSO_Y,
-            math.clamp(newPosition.Z,MAP_POS.Z-PITCH_LENGTH/2+8,MAP_POS.Z+PITCH_LENGTH/2-8)
-        )
-        pcall(moveCharacter,bot,newPosition,newPosition+moveDirection)
-
-        if not flickActive then
-            local footBallPosition=newPosition+moveDirection*3.6+Vector3.new(0,-1.0,0)
-            ball.CFrame=CFrame.new(footBallPosition)
-            ball.AssemblyLinearVelocity=Vector3.zero
-            ball.AssemblyAngularVelocity=Vector3.zero
-            ball.CanCollide=true
-            state.active=true
-            state.dribbleDirection=moveDirection
-            gameState.lastTouchTeam=team
-            gameState.lastScorer=bot
-            gameState.lastScorerTeam=team
-        end
-        return
-    end
-
     local pd=gameState.playerDribbling and (gameState.playerTeam==team) and not gameState.isOnBench
     if pd then
         local pc=gameState.playerChar; local phrp=pc and pc:FindFirstChild("HumanoidRootPart")
@@ -2282,62 +1913,6 @@ local function updateOutfieldAI(bot,allBots,closestBot,dt)
             return
         end
     end
-
-    local activeCarrier=gameState.aiBallCarrier
-    if activeCarrier and (not activeCarrier.Parent or not activeCarrier.PrimaryPart or gameState.lastTouchTeam~=activeCarrier.Team.Value) then
-        gameState.aiBallCarrier=nil
-        activeCarrier=nil
-    end
-
-    if activeCarrier and activeCarrier.PrimaryPart and activeCarrier~=bot then
-        local carrierTeam=activeCarrier.Team.Value
-        local carrierDiff=getDiff(carrierTeam)
-        local carrierPosition=activeCarrier.PrimaryPart.Position
-        local formationIndex=bot:GetAttribute("FormationIndex") or 1
-        local laneOffset=((formationIndex%2)==0) and 1 or -1
-
-        if carrierTeam==team and carrierDiff.professionalDribble then
-            local attackDirection=(team=="Red") and 1 or -1
-            local supportTarget
-            if role=="Striker" then
-                supportTarget=carrierPosition+Vector3.new(laneOffset*62,0,attackDirection*118)
-            elseif role=="Midfielder" then
-                supportTarget=carrierPosition+Vector3.new(laneOffset*82,0,attackDirection*58)
-            else
-                local supportZ=carrierPosition.Z-attackDirection*92
-                if team=="Red" then supportZ=math.min(supportZ,MAP_POS.Z) else supportZ=math.max(supportZ,MAP_POS.Z) end
-                supportTarget=Vector3.new(MAP_POS.X+laneOffset*74,TORSO_Y,supportZ)
-            end
-            supportTarget=Vector3.new(
-                math.clamp(supportTarget.X,MAP_POS.X-PITCH_WIDTH/2+10,MAP_POS.X+PITCH_WIDTH/2-10),
-                TORSO_Y,
-                math.clamp(supportTarget.Z,MAP_POS.Z-PITCH_LENGTH/2+5,MAP_POS.Z+PITCH_LENGTH/2-5)
-            )
-            local supportDelta=supportTarget-bp
-            if supportDelta.Magnitude>3 then
-                local nextPosition=bp+supportDelta.Unit*aspd*dt
-                pcall(moveCharacter,bot,Vector3.new(nextPosition.X,TORSO_Y,nextPosition.Z),Vector3.new(carrierPosition.X,TORSO_Y,carrierPosition.Z))
-            end
-            return
-        elseif carrierTeam~=team and carrierDiff.professionalDribble then
-            local carrierAttackDirection=(carrierTeam=="Red") and 1 or -1
-            local ownGoalDirection=carrierAttackDirection
-            local retreatDistance=(role=="Defender") and 28 or ((role=="Midfielder") and 62 or 100)
-            local retreatTarget=carrierPosition+Vector3.new(laneOffset*((role=="Defender") and 30 or 58),0,ownGoalDirection*retreatDistance)
-            retreatTarget=Vector3.new(
-                math.clamp(retreatTarget.X,MAP_POS.X-PITCH_WIDTH/2+10,MAP_POS.X+PITCH_WIDTH/2-10),
-                TORSO_Y,
-                math.clamp(retreatTarget.Z,MAP_POS.Z-PITCH_LENGTH/2+5,MAP_POS.Z+PITCH_LENGTH/2-5)
-            )
-            local retreatDelta=retreatTarget-bp
-            if retreatDelta.Magnitude>3 then
-                local nextPosition=bp+retreatDelta.Unit*NORMAL_WALKSPEED*dt
-                pcall(moveCharacter,bot,Vector3.new(nextPosition.X,TORSO_Y,nextPosition.Z),Vector3.new(carrierPosition.X,TORSO_Y,carrierPosition.Z))
-            end
-            return
-        end
-    end
-
     local target
     if bot==closestBot then
         target=ball.Position+ball.AssemblyLinearVelocity*0.3
@@ -2350,63 +1925,23 @@ local function updateOutfieldAI(bot,allBots,closestBot,dt)
         if dtb<80 and ball.Position.Z*((team=="Red") and 1 or -1)>0 then target=ball.Position+ball.AssemblyLinearVelocity*0.4 end
         if dtb<12 then handleBallTouch(bot); gameState.lastActionTime=tick() end
     elseif thb then
-        if role=="Midfielder" then
-            target=Vector3.new(ball.Position.X+math.random(-40,40),MAP_POS.Y+5,math.max(ball.Position.Z,(ball.Position.Z+agz)/2))
-        elseif role=="Defender" and diff.professionalDribble then
-            local attackDirection=(team=="Red") and 1 or -1
-            local formationIndex=bot:GetAttribute("FormationIndex") or 1
-            local sideOffset=((formationIndex%2)==0) and 70 or -70
-            local supportZ=ball.Position.Z-attackDirection*90
-            if team=="Red" then supportZ=math.min(supportZ,MAP_POS.Z) else supportZ=math.max(supportZ,MAP_POS.Z) end
-            target=Vector3.new(MAP_POS.X+sideOffset,MAP_POS.Y+5,supportZ)
-        else
-            target=Vector3.new(MAP_POS.X+((bot:GetAttribute("FormationIndex") or 2)-2.5)*50,MAP_POS.Y+5,MAP_POS.Z-((team=="Red") and 1 or -1)*30)
-        end
+        if role=="Midfielder" then target=Vector3.new(ball.Position.X+math.random(-40,40),MAP_POS.Y+5,math.max(ball.Position.Z,(ball.Position.Z+agz)/2))
+        else target=Vector3.new(MAP_POS.X+((bot:GetAttribute("FormationIndex") or 2)-2.5)*50,MAP_POS.Y+5,math.max(MAP_POS.Z-30,ball.Position.Z-80)) end
     else
         if role=="Defender" then
             local no,md=nil,math.huge
-            local function considerThreat(threatPart)
-                if not threatPart then return end
-                local op=threatPart.Position
-                local distanceToGoal=(op-Vector3.new(MAP_POS.X,MAP_POS.Y,ogz)).Magnitude
-                local distanceToDefender=(op-bp).Magnitude
-                local threatScore=distanceToGoal*0.62+distanceToDefender*0.38
-                if threatScore<md then md=threatScore; no=threatPart end
-            end
-
-            for _,opp in ipairs(ol) do
-                if opp.PrimaryPart and opp.Role.Value~="Goalkeeper" then considerThreat(opp.PrimaryPart) end
-            end
-            if gameState.playerChar and gameState.playerTeam~=team and not gameState.isOnBench then
-                considerThreat(gameState.playerChar:FindFirstChild("HumanoidRootPart"))
-            end
-
-            if no then
-                local op=no.Position
-                if diff.professionalDefense then
-                    local goalSide=(team=="Red") and -1 or 1
-                    local lateralOffset=math.clamp((op.X-bp.X)*0.08,-5,5)
-                    target=Vector3.new(op.X+lateralOffset,MAP_POS.Y+5,op.Z+goalSide*7)
-                else
-                    local mp=(op+Vector3.new(MAP_POS.X,MAP_POS.Y,ogz))/2
-                    target=Vector3.new(mp.X,MAP_POS.Y+5,mp.Z)
-                end
-            else
-                target=getHomePos(bot,true)
-            end
+            for _,opp in ipairs(ol) do if opp.PrimaryPart and opp.Role.Value~="Goalkeeper" then
+                local d=math.abs(opp.PrimaryPart.Position.Z-ogz); if d<md then md=d; no=opp end
+            end end
+            if no then local op=no.PrimaryPart.Position; local mp=(op+Vector3.new(MAP_POS.X,MAP_POS.Y,ogz))/2; target=Vector3.new(mp.X,MAP_POS.Y+5,mp.Z)
+            else target=getHomePos(bot,true) end
         elseif role=="Midfielder" then
             target=((bp-ball.Position).Magnitude<120) and (ball.Position+ball.AssemblyLinearVelocity*0.2) or Vector3.new(ball.Position.X*0.5+MAP_POS.X*0.5,MAP_POS.Y+5,(ball.Position.Z+ogz)/2)
         end
     end
     
     if role == "Defender" then
-        if diff.professionalDribble then
-            if team=="Red" and target.Z>MAP_POS.Z then
-                target=Vector3.new(target.X,target.Y,MAP_POS.Z)
-            elseif team=="Blue" and target.Z<MAP_POS.Z then
-                target=Vector3.new(target.X,target.Y,MAP_POS.Z)
-            end
-        elseif team == "Red" then
+        if team == "Red" then
             if target.Z > MAP_POS.Z - 20 then
                 target = Vector3.new(target.X, target.Y, MAP_POS.Z - 20)
             end
@@ -2422,6 +1957,7 @@ local function updateOutfieldAI(bot,allBots,closestBot,dt)
 end
 
 local function updateAILogic(dt)
+    updateBotAnimations()
     local ball=gameState.ball; if not ball or not ball.Parent then return end
     if gameState.restartCooldown or gameState.goalScored then return end
     if gameState.inPenaltyShootout or gameState.celebrating or gameState.trophyActive then return end
@@ -2447,24 +1983,12 @@ local function updateAILogic(dt)
         if bot.Role.Value=="Goalkeeper" then updateGoalkeeperAI(bot,dt)
         else
             local pd=gameState.playerDribbling and (gameState.playerTeam==bot.Team.Value) and not gameState.isOnBench
-            local carrierDiff=getDiff(bot.Team.Value)
-            local isProfessionalCarrier=gameState.aiBallCarrier==bot
-                and gameState.lastTouchTeam==bot.Team.Value
-                and carrierDiff.professionalDribble
             local isSt=bot.Role.Value=="Striker"
             local sc=bot==cb and not ct and not pd
             if gameState.playerSkillActive or gameState.superSkillActive then sc=false end
             if isSt and (bot.PrimaryPart.Position-ball.Position).Magnitude>60 then sc=false end
             if gameState.gkHolding then sc=false end
-            if isProfessionalCarrier then
-                updateOutfieldAI(bot,ab,cb,dt)
-                local carrierState=gameState.aiDribbleState[bot:GetDebugId()]
-                if carrierState and tick()>=(carrierState.nextDecision or 0)
-                    and not (carrierState.flickUntil and tick()<carrierState.flickUntil) then
-                    carrierState.nextDecision=tick()+0.22
-                    handleBallTouch(bot)
-                end
-            elseif sc then
+            if sc then
                 local d=ball.Position-bot.PrimaryPart.Position
                 if d.Magnitude>3 then
                     local diff=getDiff(bot.Team.Value)
@@ -2480,47 +2004,7 @@ end
 local function checkInterception()
     local ball=gameState.ball; if not ball or not ball.Parent or gameState.gkHolding then return end
     if gameState.inPenaltyShootout or gameState.celebrating or gameState.paused or gameState.restartCountdown>0 then return end
-    if gameState.playerSkillActive then
-        if gameState.playerSkillCheckPending then
-            gameState.playerSkillCheckPending=false
-            local opponentTeam=(gameState.playerTeam=="Red") and "Blue" or "Red"
-            local opponentDiff=getDiff(opponentTeam)
-            if opponentDiff and opponentDiff.professionalDefense then
-                local character=gameState.playerChar
-                local hrp=character and character:FindFirstChild("HumanoidRootPart")
-                local nearestDefender=nil
-                local nearestDistance=math.huge
-                local defenders=(opponentTeam=="Red") and gameState.redTeam or gameState.blueTeam
-                for _,defender in ipairs(defenders) do
-                    if defender.PrimaryPart and defender.Role.Value~="Goalkeeper" then
-                        local distance=(defender.PrimaryPart.Position-(hrp and hrp.Position or ball.Position)).Magnitude
-                        if distance<nearestDistance then
-                            nearestDistance=distance
-                            nearestDefender=defender
-                        end
-                    end
-                end
-                if nearestDefender and nearestDistance<18 and math.random()>0.90 then
-                    local defenderPosition=nearestDefender.PrimaryPart.Position
-                    local forward=(opponentTeam=="Red") and Vector3.new(0,0,1) or Vector3.new(0,0,-1)
-                    ball.CFrame=CFrame.new(defenderPosition+forward*3+Vector3.new(0,2,0))
-                    ball.AssemblyLinearVelocity=forward*72+Vector3.new(0,9,0)
-                    ball.AssemblyAngularVelocity=Vector3.zero
-                    gameState.playerSkillActive=false
-                    gameState.playerDribbling=false
-                    gameState.lastTouchTeam=opponentTeam
-                    gameState.lastScorer=nearestDefender
-                    gameState.lastScorerTeam=opponentTeam
-                    gameState.aiBallCarrier=nearestDefender
-                    local defenderId=nearestDefender:GetDebugId()
-                    gameState.aiDribbleState[defenderId]={active=true,nextPressCheck=tick()+1.0}
-                    playBallTouchSound()
-                end
-            end
-        end
-        return
-    end
-    if gameState.superSkillActive then return end
+    if gameState.playerSkillActive or gameState.superSkillActive then return end
     local speed=ball.AssemblyLinearVelocity.Magnitude
     local isD=gameState.playerDribbling
     if speed<20 and not isD then return end
@@ -2545,7 +2029,7 @@ local function checkInterception()
             elseif speed>200 then chance=chance*0.7 end
         end
         
-        if d<14 and math.random()<math.clamp(chance,0,0.95) then
+        if d<14 and math.random()<chance then
             local dir=(bot.PrimaryPart.Position-ball.Position).Unit
             if gameState.playerDribbling then gameState.playerDribbling=false end
             ball.AssemblyLinearVelocity=dir*speed*0.5+Vector3.new(math.random(-20,20),30,math.random(-20,20))
@@ -2571,9 +2055,6 @@ local function doDribble()
     ball.AssemblyAngularVelocity = Vector3.zero
     ball.CanCollide = true
     gameState.playerDribbling = true
-    gameState.aiBallCarrier = nil
-    gameState.proGoalShotData = nil
-    gameState.playerSkillCheckPending = false
     gameState.lastTouchTeam = gameState.playerTeam
     gameState.lastScorer = "player"
     gameState.lastScorerTeam = gameState.playerTeam
@@ -2615,9 +2096,6 @@ local function resetPositions(concedingTeam)
     if gameState.ball then gameState.ball.Anchored=false end
     gameState.playerDribbling=false; gameState.gkHolding=false; gameState.gkHoldingTeam=nil
     gameState.playerSkillActive=false; gameState.superSkillActive=false; gameState.aiSkillActive={}
-    gameState.aiBallCarrier=nil
-    gameState.playerSkillCheckPending=false
-    gameState.proGoalShotData=nil
     gameState.skillBallActive = 0
     gameState.skillBallOwner = nil
     if gameState.ball then gameState.ball.CanCollide=true end
@@ -2884,9 +2362,7 @@ local function runPenaltyShootout()
     gameState.scoreRed=0; gameState.scoreBlue=0; gameState.isExtraTime=false
     gameState.lastTouchTeam=nil; gameState.goalScored=false
     gameState.gkHoldCooldowns={}; gameState.passCooldowns={}
-    gameState.physicsShotData=nil; gameState.proKeeperShotChecks={}
-    gameState.playerDribbling=false; gameState.aiDribbleState={}; gameState.aiBallCarrier=nil
-    gameState.proGoalShotData=nil; gameState.playerSkillCheckPending=false
+    gameState.playerDribbling=false; gameState.aiDribbleState={}
     gameState.stoppageTimeActive=false; gameState.paused=false
     resetPlayerAchievement()
     resetPositions("Red")
@@ -2912,6 +2388,9 @@ local function startCelebration(winningTeam)
     end
     local cp = MAP_POS + Vector3.new(0, 5, 0)
     local w = (winningTeam == "Red") and gameState.redTeam or gameState.blueTeam
+    for _, bot in ipairs(w) do
+        setBotAnimation(bot, "celebrate", 10)
+    end
     local tp = {}
     for i, bot in ipairs(w) do
         local a = (i / #w) * math.pi * 2
@@ -3345,25 +2824,12 @@ local function createSettingsUI()
         l.Font=Enum.Font.FredokaOne; l.TextScaled=true
         local r=Instance.new("Frame",parent); r.Size=UDim2.new(1,-24,0,28); r.Position=UDim2.new(0,12,0,y+16); r.BackgroundTransparency=1
         local bt={}
-        local difficultyCount=#DIFFICULTY_LEVELS
-        local buttonWidth=1/difficultyCount
-        for i=1,difficultyCount do
-            local b=Instance.new("TextButton",r)
-            b.Size=UDim2.new(buttonWidth,-4,1,0)
-            b.Position=UDim2.new((i-1)*buttonWidth,0,0,0)
+        for i=1,3 do
+            local b=Instance.new("TextButton",r); b.Size=UDim2.new(0.32,-4,1,0); b.Position=UDim2.new((i-1)*0.34,0,0,0)
             b.BackgroundColor3=(cd==i) and Color3.fromRGB(80,180,100) or Color3.fromRGB(45,45,60)
-            b.Text=DIFFICULTY_LEVELS[i].name
-            b.TextColor3=Color3.new(1,1,1)
-            b.TextScaled=true
-            b.TextWrapped=true
-            b.Font=Enum.Font.FredokaOne
+            b.Text=DIFFICULTY_LEVELS[i].name; b.TextColor3=Color3.new(1,1,1); b.TextScaled=true; b.Font=Enum.Font.FredokaOne
             Instance.new("UICorner",b).CornerRadius=UDim.new(0,8)
-            b.MouseButton1Click:Connect(function()
-                onS(i)
-                for j,bt2 in ipairs(bt) do
-                    bt2.BackgroundColor3=(j==i) and Color3.fromRGB(80,180,100) or Color3.fromRGB(45,45,60)
-                end
-            end)
+            b.MouseButton1Click:Connect(function() onS(i); for j,bt2 in ipairs(bt) do bt2.BackgroundColor3=(j==i) and Color3.fromRGB(80,180,100) or Color3.fromRGB(45,45,60) end end)
             bt[i]=b
         end
         return bt
@@ -3823,9 +3289,6 @@ local function createGameUI()
         end
         if cs then
             gameState.playerDribbling=false
-            gameState.aiBallCarrier=nil
-            gameState.proGoalShotData=nil
-            gameState.playerSkillCheckPending=false
             gameState.playerSkillActive=false
             gameState.superSkillActive=false
             gameState.lastTouchTeam=gameState.playerTeam
@@ -3886,9 +3349,6 @@ local function createGameUI()
         local n=gnb()
         if n then
             gameState.lastTouchTeam = gameState.playerTeam
-            gameState.aiBallCarrier = nil
-            gameState.proGoalShotData = nil
-            gameState.playerSkillCheckPending = false
             playBallTouchSound()
             
             local target = findDirectionalPassTarget()
@@ -4018,18 +3478,12 @@ local function createGameUI()
         local h=c:FindFirstChild("HumanoidRootPart"); local b=gameState.ball
         if not h or not b or not b.Parent or (h.Position-b.Position).Magnitude>20 then return end
         gameState.playerSkillActive=true; gameState.playerDribbling=false
-        gameState.aiBallCarrier=nil
-        gameState.proGoalShotData=nil
-        gameState.playerSkillCheckPending=true
         local f=h.CFrame.LookVector; local fl=Vector3.new(f.X,0,f.Z).Unit
         b.CFrame=CFrame.new(h.Position+fl*3+Vector3.new(0,2,0))
         b.AssemblyLinearVelocity=Vector3.new(fl.X*45,68,fl.Z*45)
         gameState.lastTouchTeam=gameState.playerTeam; gameState.lastScorer="player"; gameState.lastScorerTeam=gameState.playerTeam
         playBallKick(b.Position,0.85)
-        task.delay(2.5,function()
-            gameState.playerSkillActive=false
-            gameState.playerSkillCheckPending=false
-        end)
+        task.delay(2.5,function() gameState.playerSkillActive=false end)
     end)
     swb.MouseButton1Click:Connect(function()
         if gameState.inPenaltyShootout or gameState.celebrating or gameState.isOnBench then return end
