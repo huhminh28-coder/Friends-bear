@@ -390,6 +390,120 @@ local function playBallKick(position, pitch)
     local s = Instance.new("Sound"); s.SoundId=BALLKICK_SOUND; s.Volume=0.6; s.Pitch=pitch or 1; s.Parent=p; s:Play()
     task.delay(5, function() if p then p:Destroy() end end)
 end
+-- Player animation system supports both R6 and R15 rigs.
+local playerAnimationState = {
+    character = nil,
+    humanoid = nil,
+    motors = {},
+    action = nil,
+    actionStart = 0,
+    actionDuration = 0.55,
+    phase = 0,
+    connection = nil,
+}
+
+local PLAYER_MOTOR_NAMES = {
+    leftShoulder = {"Left Shoulder", "LeftShoulder"},
+    rightShoulder = {"Right Shoulder", "RightShoulder"},
+    leftHip = {"Left Hip", "LeftHip"},
+    rightHip = {"Right Hip", "RightHip"},
+    waist = {"Waist"},
+    neck = {"Neck"},
+}
+
+local function findCharacterMotor(character, names)
+    for _, name in ipairs(names) do
+        local motor = character:FindFirstChild(name, true)
+        if motor and motor:IsA("Motor6D") then
+            return motor
+        end
+    end
+    return nil
+end
+
+local function bindPlayerAnimation(character)
+    playerAnimationState.character = character
+    playerAnimationState.humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    playerAnimationState.motors = {}
+    playerAnimationState.action = nil
+    if not character then return end
+
+    for key, names in pairs(PLAYER_MOTOR_NAMES) do
+        playerAnimationState.motors[key] = findCharacterMotor(character, names)
+    end
+end
+
+local function setPlayerAnimation(action, duration)
+    if not playerAnimationState.character or not playerAnimationState.character.Parent then
+        bindPlayerAnimation(gameState.playerChar or player.Character)
+    end
+    playerAnimationState.action = action
+    playerAnimationState.actionStart = tick()
+    playerAnimationState.actionDuration = duration or 0.6
+end
+
+local function applyPlayerAnimation(dt)
+    local state = playerAnimationState
+    local character = gameState.playerChar
+    if not character or not character.Parent then return end
+    if state.character ~= character then bindPlayerAnimation(character) end
+
+    local humanoid = state.humanoid
+    if not humanoid or humanoid.Health <= 0 then return end
+
+    local moving = humanoid.MoveDirection.Magnitude > 0.08
+    local speedScale = math.clamp(humanoid.MoveDirection.Magnitude * humanoid.WalkSpeed / 16, 0.5, 2.5)
+    local now = tick()
+    local phaseRate = moving and (8 * speedScale) or 2
+    state.phase = state.phase + dt * phaseRate
+
+    local legSwing = moving and math.sin(state.phase) * 0.55 or math.sin(now * 1.5) * 0.025
+    local armSwing = moving and math.sin(state.phase) * 0.38 or math.sin(now * 1.2) * 0.018
+    local leftShoulder = CFrame.Angles(-armSwing, 0, 0)
+    local rightShoulder = CFrame.Angles(armSwing, 0, 0)
+    local leftHip = CFrame.Angles(legSwing, 0, 0)
+    local rightHip = CFrame.Angles(-legSwing, 0, 0)
+    local waist = CFrame.new()
+    local neck = CFrame.new()
+
+    if state.action then
+        local progress = math.clamp((now - state.actionStart) / math.max(state.actionDuration, 0.01), 0, 1)
+        if progress >= 1 then
+            state.action = nil
+        elseif state.action == "kick" then
+            local swing = math.sin(progress * math.pi)
+            rightHip = CFrame.Angles(-1.15 * swing, 0, 0)
+            leftHip = CFrame.Angles(0.18 * swing, 0, 0)
+            leftShoulder = CFrame.Angles(0.35 * swing, 0, -0.35 * swing)
+            rightShoulder = CFrame.Angles(-0.45 * swing, 0, 0.2 * swing)
+            waist = CFrame.Angles(-0.12 * swing, 0, 0)
+        elseif state.action == "pass" then
+            local swing = math.sin(progress * math.pi)
+            rightHip = CFrame.Angles(-0.72 * swing, 0, 0)
+            leftShoulder = CFrame.Angles(-0.25 * swing, 0, -0.2 * swing)
+            rightShoulder = CFrame.Angles(0.25 * swing, 0, 0.2 * swing)
+            waist = CFrame.Angles(-0.08 * swing, 0, 0)
+        elseif state.action == "celebrate" then
+            local wave = math.sin(now * 7) * 0.12
+            leftShoulder = CFrame.Angles(0, 0, -2.2 + wave)
+            rightShoulder = CFrame.Angles(0, 0, 2.2 - wave)
+            leftHip = CFrame.Angles(math.sin(now * 6) * 0.22, 0, 0)
+            rightHip = CFrame.Angles(-math.sin(now * 6) * 0.22, 0, 0)
+            waist = CFrame.Angles(math.sin(now * 5) * 0.08, 0, 0)
+        end
+    end
+
+    local motors = state.motors
+    if motors.leftShoulder then motors.leftShoulder.Transform = leftShoulder end
+    if motors.rightShoulder then motors.rightShoulder.Transform = rightShoulder end
+    if motors.leftHip then motors.leftHip.Transform = leftHip end
+    if motors.rightHip then motors.rightHip.Transform = rightHip end
+    if motors.waist then motors.waist.Transform = waist end
+    if motors.neck then motors.neck.Transform = neck end
+end
+
+RunService.PreSimulation:Connect(applyPlayerAnimation)
+
 local botAnimationStates = setmetatable({}, {__mode = "k"})
 
 local function getBotAnimationState(bot)
@@ -2380,6 +2494,9 @@ end
 
 local function startCelebration(winningTeam)
     gameState.celebrating = true
+    if winningTeam == gameState.playerTeam and not gameState.isOnBench then
+        setPlayerAnimation("celebrate", 10)
+    end
     pcall(playFinalWhistle)
     playSoundOnce("rbxassetid://132079977802654", 5, 6)
     task.wait(2.5)
@@ -3288,6 +3405,7 @@ local function createGameUI()
             elseif (b.Position-gameState.chargingOriginalPos).Magnitude<50 then cs=true end
         end
         if cs then
+            setPlayerAnimation("kick", 0.58)
             gameState.playerDribbling=false
             gameState.playerSkillActive=false
             gameState.superSkillActive=false
@@ -3348,6 +3466,7 @@ local function createGameUI()
         
         local n=gnb()
         if n then
+            setPlayerAnimation("pass", 0.48)
             gameState.lastTouchTeam = gameState.playerTeam
             playBallTouchSound()
             
@@ -3432,6 +3551,7 @@ local function createGameUI()
             elseif (b.Position-gameState.chargingOriginalPos).Magnitude<50 then cs=true end
         end
         if cs then
+            setPlayerAnimation("kick", 0.62)
             gameState.lastTouchTeam=gameState.playerTeam; gameState.lastScorer="player"; gameState.lastScorerTeam=gameState.playerTeam
             playBallTouchSound()
             local gz=(gameState.playerTeam=="Red") and (MAP_POS.Z+PITCH_LENGTH/2) or (MAP_POS.Z-PITCH_LENGTH/2)
@@ -3530,9 +3650,9 @@ end
 
 local function autoStart()
     local char=player.Character or player.CharacterAdded:Wait()
-    gameState.playerChar=char; task.wait(1); updatePlayerAppearance()
+    gameState.playerChar=char; bindPlayerAnimation(char); task.wait(1); updatePlayerAppearance()
     player.CharacterAdded:Connect(function(nc)
-        gameState.playerChar=nc; gameState.sprinting=false; gameState.playerDribbling=false
+        gameState.playerChar=nc; bindPlayerAnimation(nc); gameState.sprinting=false; gameState.playerDribbling=false
         task.wait(0.5); updatePlayerAppearance()
         if gameState.hasTrophy then
             task.wait(1)
