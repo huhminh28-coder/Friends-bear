@@ -62,6 +62,26 @@ local TOURNAMENTS = {
     ["Supercopa de España"]={stages={"GROUP STAGE","SEMI-FINALS","FINAL"},matchesPerStage={5,1,1}},
 }
 
+-- League seasons are head-to-head seasons for the existing RED and BLUE teams.
+-- Each competition has its own editable points configuration.
+local LEAGUE_CONFIG = {
+    ["Premier League"] = {rounds=38, winPoints=3, drawPoints=1, lossPoints=-1},
+    ["La Liga"] = {rounds=38, winPoints=3, drawPoints=1, lossPoints=-1},
+    ["Serie A"] = {rounds=38, winPoints=3, drawPoints=1, lossPoints=-1},
+    ["Bundesliga"] = {rounds=34, winPoints=3, drawPoints=1, lossPoints=-1},
+}
+
+local TACTIC_ORDER = {
+    "Total Football", "Low Block", "Counter Attack", "High Press", "Tiki-Taka",
+}
+local TACTIC_LABELS = {
+    ["Total Football"] = "LÊN CÔNG VỀ THỦ",
+    ["Low Block"] = "XE BUÝT HAI TẦNG",
+    ["Counter Attack"] = "PHẢN CÔNG",
+    ["High Press"] = "PRESSING CƯỜNG ĐỘ CAO",
+    ["Tiki-Taka"] = "TIKI-TAKA",
+}
+
 local gameState = {
     ball=nil, redTeam={}, blueTeam={}, scoreRed=0, scoreBlue=0,
     timeLeft=HALF_TIME, currentHalf=1, maxHalves=2, isExtraTime=false,
@@ -107,262 +127,23 @@ local gameState = {
     firstLegScoreRed = 0,
     firstLegScoreBlue = 0,
     currentLeg = 1,
+    leagueRound = 1,
+    leagueFinished = false,
+    leagueChampion = nil,
+    leagueLastRecordedRound = 0,
+    leagueStats = {
+        Red={played=0,wins=0,draws=0,losses=0,points=0,goalsFor=0,goalsAgainst=0},
+        Blue={played=0,wins=0,draws=0,losses=0,points=0,goalsFor=0,goalsAgainst=0},
+    },
+    redTactic = "Total Football",
+    blueTactic = "Total Football",
+    leagueLbl = nil,
+    clockLbl = nil,
     practiceModeEnabled = false,
     hasTrophy = false,
     skillBallActive = 0,
     skillBallOwner = nil,
-
-    -- League season UI/runtime state (additive; original state fields are retained).
-    leagueState = nil,
-    leagueButton = nil,
-    leaguePanel = nil,
-    leagueStatusLabel = nil,
-    leagueRowsFrame = nil,
-    leagueTitleLabel = nil,
 }
-
-local LEAGUE_FORMATS = {
-    ["Premier League"] = {teamCount=20, rounds=38, directRelegation=3, playoffPosition=nil},
-    ["La Liga"] = {teamCount=20, rounds=38, directRelegation=3, playoffPosition=nil},
-    ["Serie A"] = {teamCount=20, rounds=38, directRelegation=3, playoffPosition=nil, playoffOnTie=true},
-    ["Bundesliga"] = {teamCount=18, rounds=34, directRelegation=2, playoffPosition=16},
-}
-
--- Optional extra club names. Add 18 entries for the 20-team leagues or 16 for Bundesliga.
--- The first two clubs come from the Red/Blue team-name fields in Settings.
-local LEAGUE_CUSTOM_CLUBS = {
-    ["Premier League"] = {},
-    ["La Liga"] = {},
-    ["Serie A"] = {},
-    ["Bundesliga"] = {},
-}
-
-local updateLeagueTableUI
-
-local function isLeagueMode()
-    return LEAGUE_FORMATS[gameState.tournamentType] ~= nil
-end
-
-local function makeLeagueSchedule(teamCount)
-    local wheel = {1}
-    for i = teamCount, 2, -1 do
-        table.insert(wheel, i)
-    end
-
-    local firstLeg = {}
-    for round = 1, teamCount - 1 do
-        local fixtures = {}
-        for i = 1, teamCount / 2 do
-            local a = wheel[i]
-            local b = wheel[teamCount - i + 1]
-            table.insert(fixtures, {a=a, b=b})
-        end
-        firstLeg[round] = fixtures
-        local last = table.remove(wheel)
-        table.insert(wheel, 2, last)
-    end
-
-    local fullSeason = {}
-    for round, fixtures in ipairs(firstLeg) do
-        fullSeason[round] = fixtures
-    end
-    for round, fixtures in ipairs(firstLeg) do
-        local reverseFixtures = {}
-        for _, fixture in ipairs(fixtures) do
-            table.insert(reverseFixtures, {a=fixture.b, b=fixture.a})
-        end
-        fullSeason[#firstLeg + round] = reverseFixtures
-    end
-    return fullSeason
-end
-
-local function newLeagueStat(name)
-    return {
-        name=name, played=0, wins=0, draws=0, losses=0,
-        goalsFor=0, goalsAgainst=0, points=0,
-    }
-end
-
-local function applyLeagueResult(league, teamAIndex, goalsA, teamBIndex, goalsB)
-    local a = league.standings[teamAIndex]
-    local b = league.standings[teamBIndex]
-    if not a or not b then return end
-
-    a.played = a.played + 1
-    b.played = b.played + 1
-    a.goalsFor = a.goalsFor + goalsA
-    a.goalsAgainst = a.goalsAgainst + goalsB
-    b.goalsFor = b.goalsFor + goalsB
-    b.goalsAgainst = b.goalsAgainst + goalsA
-
-    if goalsA > goalsB then
-        a.wins = a.wins + 1
-        b.losses = b.losses + 1
-        a.points = a.points + 3
-    elseif goalsB > goalsA then
-        b.wins = b.wins + 1
-        a.losses = a.losses + 1
-        b.points = b.points + 3
-    else
-        a.draws = a.draws + 1
-        b.draws = b.draws + 1
-        a.points = a.points + 1
-        b.points = b.points + 1
-    end
-end
-
-local function getSortedLeagueRows(league)
-    local rows = {}
-    if not league then return rows end
-    for _, stat in ipairs(league.standings or {}) do
-        table.insert(rows, stat)
-    end
-    table.sort(rows, function(a, b)
-        if a.points ~= b.points then return a.points > b.points end
-        local gdA = a.goalsFor - a.goalsAgainst
-        local gdB = b.goalsFor - b.goalsAgainst
-        if gdA ~= gdB then return gdA > gdB end
-        if a.goalsFor ~= b.goalsFor then return a.goalsFor > b.goalsFor end
-        return a.name < b.name
-    end)
-    return rows
-end
-
-local function getLeagueClubRank(league, clubName)
-    local rows = getSortedLeagueRows(league)
-    for rank, stat in ipairs(rows) do
-        if stat.name == clubName then return rank, stat end
-    end
-    return nil, nil
-end
-
-local function startLeagueSeason(blueNameOverride)
-    local format = LEAGUE_FORMATS[gameState.tournamentType]
-    if not format then
-        gameState.leagueState = nil
-        if updateLeagueTableUI then updateLeagueTableUI() end
-        return
-    end
-
-    local oldLeague = gameState.leagueState
-    local redName = tostring(gameState.teamRedName or "PLAYER CLUB")
-    local blueName = tostring(blueNameOverride or gameState.teamBlueName or "CLUB 02")
-    if blueNameOverride == nil and oldLeague and oldLeague.leagueName == gameState.tournamentType then
-        blueName = oldLeague.seedOpponentName or blueName
-    end
-    if blueName == "" or blueName == redName then blueName = "CLUB 02" end
-
-    -- Red is the club controlled by the player; Blue is the first custom opponent.
-    -- Remaining clubs are placeholders and can be renamed in this roster block later.
-    local teamNames = {redName, blueName}
-    local used = {[string.lower(redName)]=true, [string.lower(blueName)]=true}
-    for i = 3, format.teamCount do
-        local customNames = LEAGUE_CUSTOM_CLUBS[gameState.tournamentType] or {}
-        local candidate = customNames[i - 2] or string.format("CLUB %02d", i)
-        while used[string.lower(candidate)] do
-            candidate = candidate .. "X"
-        end
-        used[string.lower(candidate)] = true
-        table.insert(teamNames, candidate)
-    end
-
-    local league = {
-        leagueName=gameState.tournamentType,
-        teamCount=format.teamCount,
-        totalRounds=format.rounds,
-        directRelegation=format.directRelegation,
-        playoffPosition=format.playoffPosition,
-        playoffOnTie=format.playoffOnTie == true,
-        seedOpponentName=blueName,
-        teams=teamNames,
-        standings={},
-        schedule=makeLeagueSchedule(format.teamCount),
-        currentOpponentIndex=nil,
-        matchRecorded=false,
-        completed=false,
-        matchesPlayed=0,
-    }
-    for i, name in ipairs(teamNames) do
-        league.standings[i] = newLeagueStat(name)
-    end
-
-    gameState.leagueState = league
-    gameState.currentStageIndex = 1
-    gameState.currentMatchInStage = 1
-    gameState.currentLeg = 1
-    gameState.firstLegScoreRed = 0
-    gameState.firstLegScoreBlue = 0
-    gameState.twoLeggedEnabled = false
-    gameState.extraTimeEnabled = false
-    gameState.penaltyEnabled = false
-    gameState.playerTeam = "Red"
-    gameState.teamRedName = redName
-
-    local firstFixtures = league.schedule[1] or {}
-    for _, fixture in ipairs(firstFixtures) do
-        if fixture.a == 1 then
-            league.currentOpponentIndex = fixture.b
-            break
-        elseif fixture.b == 1 then
-            league.currentOpponentIndex = fixture.a
-            break
-        end
-    end
-    gameState.teamBlueName = league.teams[league.currentOpponentIndex or 2]
-    league.matchRecorded = false
-    if updateLeagueTableUI then updateLeagueTableUI() end
-end
-
-local function recordLeagueRound(goalsRed, goalsBlue)
-    local league = gameState.leagueState
-    if not isLeagueMode() or not league or league.completed or league.matchRecorded then return end
-
-    local round = gameState.currentMatchInStage
-    local opponentIndex = league.currentOpponentIndex
-    if not opponentIndex then return end
-
-    -- Record the match controlled by the player (the selected club is always Red).
-    applyLeagueResult(league, 1, goalsRed, opponentIndex, goalsBlue)
-
-    -- Other fixtures in this round are simulated so every club receives a full league record.
-    for _, fixture in ipairs(league.schedule[round] or {}) do
-        local isPlayerFixture = (fixture.a == 1 and fixture.b == opponentIndex)
-            or (fixture.b == 1 and fixture.a == opponentIndex)
-        if not isPlayerFixture then
-            local goalsA = math.random(0, 3)
-            local goalsB = math.random(0, 3)
-            applyLeagueResult(league, fixture.a, goalsA, fixture.b, goalsB)
-        end
-    end
-
-    league.matchRecorded = true
-    league.matchesPlayed = league.matchesPlayed + 1
-    if updateLeagueTableUI then updateLeagueTableUI() end
-end
-
-local function setupLeagueRound()
-    local league = gameState.leagueState
-    if not league or league.completed then return end
-    local round = gameState.currentMatchInStage
-    local fixtures = league.schedule[round] or {}
-    league.currentOpponentIndex = nil
-
-    for _, fixture in ipairs(fixtures) do
-        if fixture.a == 1 then
-            league.currentOpponentIndex = fixture.b
-            break
-        elseif fixture.b == 1 then
-            league.currentOpponentIndex = fixture.a
-            break
-        end
-    end
-
-    if league.currentOpponentIndex then
-        gameState.teamRedName = league.teams[1]
-        gameState.teamBlueName = league.teams[league.currentOpponentIndex]
-    end
-    league.matchRecorded = false
-end
 
 local function getPlayerAchievement(count)
     if count == 1 then return "" end
@@ -446,12 +227,100 @@ local function buildCombinedDiff(team)
 end
 local function refreshDiffStats() gameState.redDiffStats=buildCombinedDiff("Red"); gameState.blueDiffStats=buildCombinedDiff("Blue") end
 local function getDiff(team) return (team=="Red") and gameState.redDiffStats or gameState.blueDiffStats end
+
+local function isLeagueCompetition()
+    return LEAGUE_CONFIG[gameState.tournamentType] ~= nil
+end
+
+local function getLeagueConfig()
+    return LEAGUE_CONFIG[gameState.tournamentType]
+end
+
+local function getTeamTactic(team)
+    return (team == "Red") and gameState.redTactic or gameState.blueTactic
+end
+
+local function resetLeagueSeason()
+    gameState.leagueRound = 1
+    gameState.leagueFinished = false
+    gameState.leagueChampion = nil
+    gameState.leagueLastRecordedRound = 0
+    gameState.leagueStats = {
+        Red={played=0,wins=0,draws=0,losses=0,points=0,goalsFor=0,goalsAgainst=0},
+        Blue={played=0,wins=0,draws=0,losses=0,points=0,goalsFor=0,goalsAgainst=0},
+    }
+end
+
+local function getLeagueStandings()
+    local rows = {}
+    for team, stats in pairs(gameState.leagueStats) do
+        table.insert(rows, {
+            team=team,
+            name=(team == "Red") and gameState.teamRedName or gameState.teamBlueName,
+            played=stats.played, wins=stats.wins, draws=stats.draws,
+            losses=stats.losses, points=stats.points,
+            goalsFor=stats.goalsFor, goalsAgainst=stats.goalsAgainst,
+            goalDifference=stats.goalsFor-stats.goalsAgainst,
+        })
+    end
+    table.sort(rows, function(a,b)
+        if a.points ~= b.points then return a.points > b.points end
+        if a.goalDifference ~= b.goalDifference then return a.goalDifference > b.goalDifference end
+        if a.goalsFor ~= b.goalsFor then return a.goalsFor > b.goalsFor end
+        return a.team == "Red"
+    end)
+    return rows
+end
+
+local function recordLeagueResult()
+    if not isLeagueCompetition() or gameState.leagueLastRecordedRound == gameState.leagueRound then return end
+    local cfg = getLeagueConfig()
+    local red = gameState.leagueStats.Red
+    local blue = gameState.leagueStats.Blue
+    red.played = red.played + 1
+    blue.played = blue.played + 1
+    red.goalsFor = red.goalsFor + gameState.scoreRed
+    red.goalsAgainst = red.goalsAgainst + gameState.scoreBlue
+    blue.goalsFor = blue.goalsFor + gameState.scoreBlue
+    blue.goalsAgainst = blue.goalsAgainst + gameState.scoreRed
+
+    if gameState.scoreRed > gameState.scoreBlue then
+        red.wins = red.wins + 1
+        blue.losses = blue.losses + 1
+        red.points = red.points + cfg.winPoints
+        blue.points = blue.points + cfg.lossPoints
+    elseif gameState.scoreBlue > gameState.scoreRed then
+        blue.wins = blue.wins + 1
+        red.losses = red.losses + 1
+        blue.points = blue.points + cfg.winPoints
+        red.points = red.points + cfg.lossPoints
+    else
+        red.draws = red.draws + 1
+        blue.draws = blue.draws + 1
+        red.points = red.points + cfg.drawPoints
+        blue.points = blue.points + cfg.drawPoints
+    end
+    gameState.leagueLastRecordedRound = gameState.leagueRound
+end
+
+local function getLeagueChampion()
+    local rows = getLeagueStandings()
+    local leader = rows[1]
+    if leader and leader.points > 80 then return leader.team end
+    return nil
+end
+
 local function getCurrentStage()
+    if isLeagueCompetition() then
+        return "LEAGUE SEASON", getLeagueConfig().rounds
+    end
     local t = TOURNAMENTS[gameState.tournamentType]; if not t then return "GROUP STAGE",5 end
     local idx = math.clamp(gameState.currentStageIndex,1,#t.stages); return t.stages[idx],t.matchesPerStage[idx]
 end
 local function isFinalStage()
-    if isLeagueMode() then return false end
+    if isLeagueCompetition() then
+        return gameState.leagueRound >= getLeagueConfig().rounds
+    end
     local t = TOURNAMENTS[gameState.tournamentType]; if not t then return false end
     return gameState.currentStageIndex >= #t.stages
 end
@@ -459,63 +328,65 @@ end
 local function updateTournamentDisplay()
     if not gameState.tournamentLbl then return end
     local s,tm = getCurrentStage()
+    local leagueMode = isLeagueCompetition()
     gameState.tournamentLbl.Text = gameState.tournamentType
-    gameState.stageLbl.Text = s
-    local legText = ""
-    if s ~= "GROUP STAGE" and gameState.twoLeggedEnabled then
-        legText = " (LEG " .. gameState.currentLeg .. ")"
-    end
-    gameState.matchLbl.Text = "MATCH "..gameState.currentMatchInStage.."/"..tm..legText
-    
-    local dispRed = gameState.scoreRed
-    local dispBlue = gameState.scoreBlue
-    
-    if s ~= "GROUP STAGE" and gameState.twoLeggedEnabled and gameState.currentLeg == 2 then
-        local aggRed = dispRed + gameState.firstLegScoreRed
-        local aggBlue = dispBlue + gameState.firstLegScoreBlue
-        gameState.scoreLbl.Text = gameState.teamRedName.." "..dispRed.." - "..dispBlue.." "..gameState.teamBlueName.." (Agg: "..aggRed.."-"..aggBlue..")"
-    else
-        gameState.scoreLbl.Text = gameState.teamRedName.." "..dispRed.." - "..dispBlue.." "..gameState.teamBlueName
-    end
+    gameState.stageLbl.Text = leagueMode and (gameState.leagueFinished and "SEASON COMPLETE" or "LEAGUE SEASON") or s
 
-    -- League season display is an overlay; the original tournament display remains intact.
-    if isLeagueMode() then
-        gameState.stageLbl.Text = "LEAGUE SEASON"
-        if gameState.leagueState then
-            local league = gameState.leagueState
-            local rank, stat = getLeagueClubRank(league, league.teams[1])
-            if league.completed then
-                local rows = getSortedLeagueRows(league)
-                gameState.matchLbl.Text = "SEASON COMPLETE | CHAMPION: " .. (rows[1] and rows[1].name or "-")
-            else
-                gameState.matchLbl.Text = string.format("ROUND %02d/%02d | POS %s | %s PTS",
-                    gameState.currentMatchInStage, league.totalRounds,
-                    rank and ("#"..rank) or "-", stat and tostring(stat.points) or "0")
+    if leagueMode then
+        gameState.matchLbl.Text = "ROUND "..gameState.leagueRound.."/"..tm
+        gameState.scoreLbl.Text = gameState.teamRedName.." "..gameState.scoreRed.." - "..gameState.scoreBlue.." "..gameState.teamBlueName
+        if gameState.leagueLbl then
+            local rows = getLeagueStandings()
+            local function shortName(value)
+                value = tostring(value or "TEAM")
+                return string.sub(value,1,9)
             end
+            local first, second = rows[1], rows[2]
+            local line1 = string.format("#1 %s  %dpt  W%d D%d L%d", shortName(first.name), first.points, first.wins, first.draws, first.losses)
+            local line2 = string.format("#2 %s  %dpt  W%d D%d L%d", shortName(second.name), second.points, second.wins, second.draws, second.losses)
+            local status = ""
+            if gameState.leagueFinished then
+                if gameState.leagueChampion then
+                    local championName = (gameState.leagueChampion == "Red") and gameState.teamRedName or gameState.teamBlueName
+                    status = "\nCHAMPION: "..string.upper(championName)
+                else
+                    status = "\nNO CHAMPION - NEED MORE THAN 80 PTS"
+                end
+            end
+            gameState.leagueLbl.Text = line1.."\n"..line2..status
+            gameState.leagueLbl.Visible = true
         end
+        if gameState.hudFrame then gameState.hudFrame.Size = UDim2.new(0,300,0,154) end
+        if gameState.clockLbl then gameState.clockLbl.Position = UDim2.new(0,6,0,132) end
+    else
+        local legText = ""
+        if s ~= "GROUP STAGE" and gameState.twoLeggedEnabled then
+            legText = " (LEG " .. gameState.currentLeg .. ")"
+        end
+        gameState.matchLbl.Text = "MATCH "..gameState.currentMatchInStage.."/"..tm..legText
+        local dispRed = gameState.scoreRed
+        local dispBlue = gameState.scoreBlue
+        if s ~= "GROUP STAGE" and gameState.twoLeggedEnabled and gameState.currentLeg == 2 then
+            local aggRed = dispRed + gameState.firstLegScoreRed
+            local aggBlue = dispBlue + gameState.firstLegScoreBlue
+            gameState.scoreLbl.Text = gameState.teamRedName.." "..dispRed.." - "..dispBlue.." "..gameState.teamBlueName.." (Agg: "..aggRed.."-"..aggBlue..")"
+        else
+            gameState.scoreLbl.Text = gameState.teamRedName.." "..dispRed.." - "..dispBlue.." "..gameState.teamBlueName
+        end
+        if gameState.leagueLbl then gameState.leagueLbl.Visible = false end
+        if gameState.hudFrame then gameState.hudFrame.Size = UDim2.new(0,300,0,88) end
+        if gameState.clockLbl then gameState.clockLbl.Position = UDim2.new(0,6,0,72) end
     end
-    if gameState.leagueButton then gameState.leagueButton.Visible = isLeagueMode() end
-    if gameState.switchTeamBtn then gameState.switchTeamBtn.Visible = not isLeagueMode() end
-    if gameState.leaguePanel and not isLeagueMode() then gameState.leaguePanel.Visible = false end
 end
 
 local function advanceTournament()
-    if isLeagueMode() then
-        local league = gameState.leagueState
-        if not league then
-            startLeagueSeason()
-            return
-        end
-        if gameState.currentMatchInStage >= league.totalRounds then
-            league.completed = true
-            gameState.gameActive = false
-            gameState.paused = true
-            if updateLeagueTableUI then updateLeagueTableUI() end
+    if isLeagueCompetition() then
+        if gameState.leagueFinished then
             updateTournamentDisplay()
             return
         end
-        gameState.currentMatchInStage = gameState.currentMatchInStage + 1
-        setupLeagueRound()
+        gameState.leagueRound = math.min(gameState.leagueRound + 1, getLeagueConfig().rounds)
+        gameState.currentMatchInStage = gameState.leagueRound
         updateTournamentDisplay()
         return
     end
@@ -1874,6 +1745,21 @@ local function handleBallTouch(bot)
     if role == "Striker" then shotMult = 1.35; passMult = 0.7
     elseif role == "Midfielder" then shotMult = 0.7; passMult = 1.35
     elseif role == "Defender" then shotMult = 0.5; passMult = 0.9 end
+
+    local tactic = getTeamTactic(team)
+    if tactic == "Counter Attack" then
+        shotMult = shotMult * 1.10
+        passMult = passMult * 1.20
+    elseif tactic == "High Press" then
+        passMult = passMult * 1.08
+    elseif tactic == "Tiki-Taka" then
+        shotMult = shotMult * 0.82
+        passMult = passMult * 1.55
+    elseif tactic == "Low Block" then
+        shotMult = shotMult * 1.05
+    elseif tactic == "Total Football" then
+        passMult = passMult * 1.08
+    end
     
     local ol=(team=="Red") and gameState.blueTeam or gameState.redTeam
     local nearestOppDist = math.huge
@@ -1901,6 +1787,7 @@ local function handleBallTouch(bot)
     if dtg < 320 and csn then
         local shootProb = 0.75 * shotMult
         if dtg < 150 then shootProb = 0.9 * shotMult end
+        if tactic == "Tiki-Taka" and dtg > 110 then shootProb = shootProb * 0.55 end
         if nearestOppDist < 8 and dtg > 100 then shootProb = shootProb * 0.5 end
         if math.random() < math.min(shootProb, 1.0) then
             aiShootBall(bot, shotMult)
@@ -1921,6 +1808,7 @@ local function handleBallTouch(bot)
         end
         if tp then
             local passProb = 0.75 * passMult
+            if tactic == "Tiki-Taka" then passProb = passProb * 1.12 end
             if math.random() < math.min(passProb, 1.0) then
                 if pt=="ThroughBall" then
                     local td=Vector3.new(0,0,(team=="Red") and 1 or -1)
@@ -2061,7 +1949,12 @@ end
 local function updateOutfieldAI(bot,allBots,closestBot,dt)
     local ball=gameState.ball; if not ball or not ball.Parent then return end
     local team=bot.Team.Value; local role=bot.Role.Value; local diff=getDiff(team)
-    local aspd=AI_SPEED*diff.speedMul; local bp=bot.PrimaryPart.Position
+    local tactic=getTeamTactic(team)
+    local aspd=AI_SPEED*diff.speedMul
+    if tactic == "High Press" then aspd = aspd * 1.20
+    elseif tactic == "Low Block" then aspd = aspd * 0.94
+    elseif tactic == "Total Football" then aspd = aspd * 1.06 end
+    local bp=bot.PrimaryPart.Position
     local agz=(team=="Red") and (MAP_POS.Z+PITCH_LENGTH/2) or (MAP_POS.Z-PITCH_LENGTH/2)
     local ogz=(team=="Red") and (MAP_POS.Z-PITCH_LENGTH/2) or (MAP_POS.Z+PITCH_LENGTH/2)
     local thb=gameState.lastTouchTeam==team
@@ -2117,6 +2010,41 @@ local function updateOutfieldAI(bot,allBots,closestBot,dt)
         end
     end
     
+    local distanceToBall = (bp-ball.Position).Magnitude
+    local ad = (team == "Red") and 1 or -1
+    if tactic == "Low Block" and not thb and distanceToBall > ((role == "Striker") and 120 or 75) then
+        local home = getHomePos(bot,false)
+        if role == "Defender" then
+            target = home
+        elseif role == "Midfielder" then
+            target = Vector3.new(home.X,home.Y,home.Z-ad*35)
+        elseif role == "Striker" then
+            target = Vector3.new(home.X,home.Y,home.Z+ad*35)
+        end
+    elseif tactic == "High Press" and not thb and distanceToBall < 190 then
+        target = ball.Position + ball.AssemblyLinearVelocity * 0.15
+    elseif tactic == "Counter Attack" and thb then
+        local idx = bot:GetAttribute("FormationIndex") or 1
+        local side = (idx % 2 == 0) and 45 or -45
+        if role == "Striker" then
+            target = Vector3.new(ball.Position.X+side,TORSO_Y,math.clamp(ball.Position.Z+ad*150,MAP_POS.Z-PITCH_LENGTH/2+25,MAP_POS.Z+PITCH_LENGTH/2-35))
+        elseif role == "Midfielder" then
+            target = Vector3.new(ball.Position.X+side*0.7,TORSO_Y,math.clamp(ball.Position.Z+ad*85,MAP_POS.Z-PITCH_LENGTH/2+25,MAP_POS.Z+PITCH_LENGTH/2-35))
+        elseif role == "Defender" then
+            target = getHomePos(bot,false)
+        end
+    elseif tactic == "Tiki-Taka" and thb then
+        local idx = bot:GetAttribute("FormationIndex") or 1
+        if role == "Midfielder" then
+            local side = (idx % 2 == 0) and 55 or -55
+            target = Vector3.new(ball.Position.X+side,TORSO_Y,math.clamp(ball.Position.Z-ad*35,MAP_POS.Z-PITCH_LENGTH/2+25,MAP_POS.Z+PITCH_LENGTH/2-25))
+        elseif role == "Defender" then
+            target = getHomePos(bot,false)
+        end
+    elseif tactic == "Total Football" and thb and role == "Midfielder" then
+        target = Vector3.new(ball.Position.X,TORSO_Y,math.clamp(ball.Position.Z+ad*55,MAP_POS.Z-PITCH_LENGTH/2+25,MAP_POS.Z+PITCH_LENGTH/2-25))
+    end
+
     if role == "Defender" then
         if team == "Red" then
             if target.Z > MAP_POS.Z - 20 then
@@ -2506,7 +2434,6 @@ local function runPenaltyShootout()
     gameState.scoreRed=rs; gameState.scoreBlue=bs
     
     local isGroup = (getCurrentStage() == "GROUP STAGE")
-    if isLeagueMode() then isGroup = true end
     local totalRed = gameState.scoreRed
     local totalBlue = gameState.scoreBlue
     if not isGroup and gameState.twoLeggedEnabled and gameState.currentLeg == 2 then
@@ -2611,13 +2538,10 @@ local function endMatch()
     if gameState.ball then gameState.ball.Anchored = true end
     pcall(playFinalWhistle)
     
-    local isGroup = (getCurrentStage() == "GROUP STAGE")
-    if isLeagueMode() then
-        isGroup = true
-        recordLeagueRound(gameState.scoreRed, gameState.scoreBlue)
-    end
+    local leagueMode = isLeagueCompetition()
+    local isGroup = leagueMode or (getCurrentStage() == "GROUP STAGE")
     
-    if not isGroup and gameState.twoLeggedEnabled and gameState.currentLeg == 1 then
+    if not leagueMode and not isGroup and gameState.twoLeggedEnabled and gameState.currentLeg == 1 then
         gameState.firstLegScoreRed = gameState.scoreRed
         gameState.firstLegScoreBlue = gameState.scoreBlue
         gameState.currentLeg = 2
@@ -2683,8 +2607,32 @@ local function endMatch()
     if totalRed > totalBlue then winner = "Red"
     elseif totalBlue > totalRed then winner = "Blue" end
 
-    local wasFinal = isFinalStage()
-    if winner then
+    if leagueMode then
+        recordLeagueResult()
+        gameState.leagueFinished = gameState.leagueRound >= getLeagueConfig().rounds
+        if gameState.leagueFinished then
+            gameState.leagueChampion = getLeagueChampion()
+            updateTournamentDisplay()
+            if gameState.leagueChampion then
+                task.wait(2)
+                if gameState.ball then gameState.ball.Anchored = false end
+                local ok, err = pcall(startTrophyCeremony, gameState.leagueChampion)
+                if not ok then warn("[League] Trophy ceremony error: "..tostring(err)) end
+            end
+            gameState.paused = true
+            gameState.gameActive = false
+            if gameState.ball then gameState.ball.Anchored = true end
+            updateTournamentDisplay()
+            return
+        elseif winner then
+            task.wait(2)
+            if gameState.ball then gameState.ball.Anchored = false end
+            local ok, err = pcall(startCelebration, winner)
+            if not ok then warn("[League] Celebration error: "..tostring(err)) end
+            task.wait(12)
+        end
+    elseif winner then
+        local wasFinal = isFinalStage()
         task.wait(2)
         if gameState.ball then gameState.ball.Anchored = false end
         if wasFinal then
@@ -2814,8 +2762,7 @@ local function startTimer()
                             gameState.gameActive = true
                         end)
                     else
-                        local isGroup = (getCurrentStage() == "GROUP STAGE")
-                        if isLeagueMode() then isGroup = true end
+                        local isGroup = isLeagueCompetition() or (getCurrentStage() == "GROUP STAGE")
                         if isGroup then
                             task.spawn(function()
                                 local ok, err = pcall(endMatch)
@@ -2971,7 +2918,7 @@ local function createSettingsUI()
     local bb=Instance.new("Frame",panel); bb.AnchorPoint=Vector2.new(0,1); bb.Size=UDim2.new(1,-16,0,70); bb.Position=UDim2.new(0,8,1,-8); bb.BackgroundTransparency=1
     
     local sc=Instance.new("ScrollingFrame",panel); sc.Size=UDim2.new(1,-10,1,-130); sc.Position=UDim2.new(0,5,0,42)
-    sc.BackgroundTransparency=1; sc.BorderSizePixel=0; sc.ScrollBarThickness=6; sc.ScrollBarImageColor3=Color3.fromRGB(100,150,255); sc.CanvasSize=UDim2.new(0,0,0,2850)
+    sc.BackgroundTransparency=1; sc.BorderSizePixel=0; sc.ScrollBarThickness=6; sc.ScrollBarImageColor3=Color3.fromRGB(100,150,255); sc.CanvasSize=UDim2.new(0,0,0,2930)
 
     local function msl(parent,y,label,slc,iv,onC)
         local l=Instance.new("TextLabel",parent); l.Size=UDim2.new(1,-24,0,14); l.Position=UDim2.new(0,12,0,y)
@@ -3026,6 +2973,39 @@ local function createSettingsUI()
             state=not state; onC(state); b.Text=state and "ON" or "OFF"; b.BackgroundColor3=state and Color3.fromRGB(80,180,100) or Color3.fromRGB(45,45,60)
         end)
         return b
+    end
+
+    local function createTacticButton(parent,y,team)
+        local teamLabel = (team == "Red") and "TEAM RED TACTIC" or "TEAM BLUE TACTIC"
+        local label = Instance.new("TextLabel",parent)
+        label.Size = UDim2.new(0.38,-8,0,34)
+        label.Position = UDim2.new(0,12,0,y)
+        label.BackgroundTransparency = 1
+        label.Text = teamLabel
+        label.TextColor3 = (team == "Red") and Color3.fromRGB(255,130,130) or Color3.fromRGB(140,170,255)
+        label.TextScaled = true
+        label.Font = Enum.Font.FredokaOne
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        local button = Instance.new("TextButton",parent)
+        button.Size = UDim2.new(0.62,-12,0,34)
+        button.Position = UDim2.new(0.38,0,0,y)
+        button.BackgroundColor3 = Color3.fromRGB(55,65,90)
+        button.TextColor3 = Color3.new(1,1,1)
+        button.TextScaled = true
+        button.Font = Enum.Font.FredokaOne
+        Instance.new("UICorner",button).CornerRadius = UDim.new(0,8)
+        local function refresh()
+            button.Text = TACTIC_LABELS[getTeamTactic(team)] or getTeamTactic(team)
+        end
+        button.MouseButton1Click:Connect(function()
+            local current = getTeamTactic(team)
+            local index = table.find(TACTIC_ORDER,current) or 1
+            local nextTactic = TACTIC_ORDER[(index % #TACTIC_ORDER) + 1]
+            if team == "Red" then gameState.redTactic = nextTactic else gameState.blueTactic = nextTactic end
+            refresh()
+        end)
+        refresh()
+        return button
     end
     
     msh(sc,6,"MATCH CONTROLS",Color3.fromRGB(255,255,100))
@@ -3133,34 +3113,10 @@ local function createSettingsUI()
         b.Text=name; b.TextColor3=Color3.new(1,1,1); b.TextScaled=true; b.Font=Enum.Font.FredokaOne
         Instance.new("UICorner",b).CornerRadius=UDim.new(0,8)
         b.MouseButton1Click:Connect(function()
-            local previousLeague = gameState.leagueState
-            local previousRound = gameState.currentMatchInStage
-            local previousStage = gameState.currentStageIndex
+            local changedCompetition = gameState.tournamentType ~= name
             gameState.tournamentType=name; gameState.currentStageIndex=1; gameState.currentMatchInStage=1
             gameState.currentLeg = 1; gameState.firstLegScoreRed = 0; gameState.firstLegScoreBlue = 0
-
-            if isLeagueMode() then
-                if previousLeague and previousLeague.leagueName == name then
-                    gameState.leagueState = previousLeague
-                    gameState.currentMatchInStage = previousRound
-                    gameState.currentStageIndex = previousStage
-                    if updateLeagueTableUI then updateLeagueTableUI() end
-                else
-                    startLeagueSeason()
-                    gameState.scoreRed = 0
-                    gameState.scoreBlue = 0
-                    gameState.currentHalf = 1
-                    gameState.timeLeft = HALF_TIME
-                    gameState.isExtraTime = false
-                    gameState.paused = false
-                    gameState.gameActive = true
-                    resetPlayerAchievement()
-                    resetPositions("Red")
-                end
-            else
-                gameState.leagueState = nil
-            end
-
+            if isLeagueCompetition() and (changedCompetition or gameState.leagueFinished) then resetLeagueSeason() end
             for j,bb2 in ipairs(tbt) do bb2.BackgroundColor3=(tn[j]==name) and Color3.fromRGB(80,180,100) or Color3.fromRGB(45,45,60) end
             updateTournamentDisplay()
         end)
@@ -3283,6 +3239,10 @@ local function createSettingsUI()
     local sbB=Instance.new("TextBox",sc); sbB.Size=UDim2.new(0.48,-6,0,26); sbB.Position=UDim2.new(0.52,0,0,2656)
     sbB.BackgroundColor3=Color3.fromRGB(40,40,60); sbB.Text=tostring(gameState.scoreBlue); sbB.TextColor3=Color3.new(1,1,1); sbB.TextScaled=true; sbB.Font=Enum.Font.FredokaOne
     Instance.new("UICorner",sbB).CornerRadius=UDim.new(0,8)
+
+    msh(sc,2710,"TEAM TACTICS",Color3.fromRGB(255,180,100))
+    local redTacticButton = createTacticButton(sc,2732,"Red")
+    local blueTacticButton = createTacticButton(sc,2774,"Blue")
     
     local i1=1
     for _,child in ipairs(rw1:GetChildren()) do if child:IsA("TextButton") then
@@ -3328,25 +3288,6 @@ local function createSettingsUI()
     ap.MouseButton1Click:Connect(function()
         if tnb.Text~="" then gameState.teamRedName=string.upper(tnb.Text) end
         if onb.Text~="" then gameState.teamBlueName=string.upper(onb.Text) end
-
-        if isLeagueMode() then
-            local activeLeague = gameState.leagueState
-            if not activeLeague
-                or activeLeague.leagueName ~= gameState.tournamentType
-                or activeLeague.teams[1] ~= gameState.teamRedName
-                or activeLeague.seedOpponentName ~= gameState.teamBlueName then
-                startLeagueSeason(gameState.teamBlueName)
-                gameState.scoreRed = 0
-                gameState.scoreBlue = 0
-                gameState.currentHalf = 1
-                gameState.timeLeft = HALF_TIME
-                gameState.isExtraTime = false
-                gameState.paused = false
-                gameState.gameActive = true
-                resetPlayerAchievement()
-                resetPositions("Red")
-            end
-        end
         
         gameState.playerName = pnb.Text
         gameState.playerNumber = pnub.Text
@@ -3355,14 +3296,17 @@ local function createSettingsUI()
         if sr then gameState.scoreRed=math.max(0,math.floor(sr)) end
         if sb2 then gameState.scoreBlue=math.max(0,math.floor(sb2)) end
         local si=tonumber(sb.Text); local mi=tonumber(mib.Text)
-        if si then gameState.currentStageIndex=math.max(1,math.floor(si)) end
-        if mi then gameState.currentMatchInStage=math.max(1,math.floor(mi)) end
-
-        -- Keep the selected league round and its opponent in sync with the settings field.
-        if isLeagueMode() and gameState.leagueState then
-            gameState.currentMatchInStage = math.clamp(
-                gameState.currentMatchInStage, 1, gameState.leagueState.totalRounds)
-            setupLeagueRound()
+        if isLeagueCompetition() then
+            if si then
+                gameState.leagueRound=math.clamp(math.floor(si),1,getLeagueConfig().rounds)
+                gameState.leagueLastRecordedRound=gameState.leagueRound-1
+                gameState.leagueFinished=false
+                gameState.leagueChampion=nil
+                gameState.currentMatchInStage=gameState.leagueRound
+            end
+        else
+            if si then gameState.currentStageIndex=math.max(1,math.floor(si)) end
+            if mi then gameState.currentMatchInStage=math.max(1,math.floor(mi)) end
         end
         
         gameState.teamRedColor=Color3.fromHSV(hR,sR,vR)
@@ -3387,9 +3331,8 @@ local function createSettingsUI()
         gameState.settingsOpen=not gameState.settingsOpen; panel.Visible=gameState.settingsOpen
         if gameState.settingsOpen then
             tnb.Text=gameState.teamRedName; onb.Text=gameState.teamBlueName
-            if gameState.leagueState then onb.Text=gameState.leagueState.seedOpponentName end
             pnb.Text=gameState.playerName; pnub.Text=gameState.playerNumber
-            sb.Text=tostring(gameState.currentStageIndex); mib.Text=tostring(gameState.currentMatchInStage)
+            sb.Text=tostring(isLeagueCompetition() and gameState.leagueRound or gameState.currentStageIndex); mib.Text=tostring(gameState.currentMatchInStage)
             
             hR,sR,vR=Color3.toHSV(gameState.teamRedColor); hB,sB,vB=Color3.toHSV(gameState.teamBlueColor)
             hSR,sSR,vSR=Color3.toHSV(gameState.teamRedStripeColor); hSB,sSB,vSB=Color3.toHSV(gameState.teamBlueStripeColor)
@@ -3410,112 +3353,18 @@ local function createSettingsUI()
             if gameState.superSkillEnabled then st2.Text="SUPER: ON"; st2.BackgroundColor3=Color3.fromRGB(80,200,100)
             else st2.Text="SUPER: OFF"; st2.BackgroundColor3=Color3.fromRGB(200,100,20) end
             for j,b in ipairs(tbt) do b.BackgroundColor3=(tn[j]==gameState.tournamentType) and Color3.fromRGB(80,180,100) or Color3.fromRGB(45,45,60) end
+            redTacticButton.Text = TACTIC_LABELS[gameState.redTactic] or gameState.redTactic
+            blueTacticButton.Text = TACTIC_LABELS[gameState.blueTactic] or gameState.blueTactic
             for k,bl in pairs(rdb) do local sl=gameState.redDifficulty[k]; for j,b in ipairs(bl) do b.BackgroundColor3=(j==sl) and Color3.fromRGB(80,180,100) or Color3.fromRGB(45,45,60) end end
             for k,bl in pairs(bdb) do local sl=gameState.blueDifficulty[k]; for j,b in ipairs(bl) do b.BackgroundColor3=(j==sl) and Color3.fromRGB(80,180,100) or Color3.fromRGB(45,45,60) end end
         end
     end)
 end
 
-
-updateLeagueTableUI = function()
-    local league = gameState.leagueState
-    local list = gameState.leagueRowsFrame
-    if not list then return end
-
-    for _, child in ipairs(list:GetChildren()) do
-        if child:IsA("TextLabel") then child:Destroy() end
-    end
-    if not league then
-        if gameState.leagueStatusLabel then
-            gameState.leagueStatusLabel.Text = "Choose Premier League, La Liga, Serie A or Bundesliga."
-        end
-        return
-    end
-
-    local rows = getSortedLeagueRows(league)
-    local userRank, userStat = getLeagueClubRank(league, league.teams[1])
-    local relText
-    if league.playoffPosition then
-        relText = "Bottom " .. league.directRelegation .. " relegated | " .. league.playoffPosition .. "th: playoff"
-    elseif league.playoffOnTie then
-        relText = "Bottom 3 relegated | 17th/18th points tie: playoff"
-    else
-        relText = "Bottom " .. league.directRelegation .. " relegated"
-    end
-    if gameState.leagueTitleLabel then
-        gameState.leagueTitleLabel.Text = league.leagueName .. " - LEAGUE TABLE"
-    end
-    if gameState.leagueStatusLabel then
-        local progress = string.format("%d/%d rounds", league.matchesPlayed, league.totalRounds)
-        local clubLine = userStat and string.format("%s  |  POS #%s  |  %d PTS", league.teams[1], tostring(userRank or "-"), userStat.points) or league.teams[1]
-        if league.completed then
-            local champion = rows[1] and rows[1].name or "-"
-            gameState.leagueStatusLabel.Text = "SEASON COMPLETE  |  CHAMPION: " .. champion .. "  |  " .. clubLine .. "  |  " .. relText
-        else
-            gameState.leagueStatusLabel.Text = progress .. "  |  " .. clubLine .. "  |  " .. relText
-        end
-    end
-
-    if gameState.leaguePanel and not gameState.leaguePanel.Visible then
-        return
-    end
-
-    local header = Instance.new("TextLabel")
-    header.Name = "LeagueHeader"
-    header.LayoutOrder = 0
-    header.ZIndex = 22
-    header.Size = UDim2.new(1, -8, 0, 24)
-    header.BackgroundColor3 = Color3.fromRGB(45, 55, 75)
-    header.BorderSizePixel = 0
-    header.TextColor3 = Color3.fromRGB(255, 225, 130)
-    header.Font = Enum.Font.Code
-    header.TextSize = 10
-    header.TextXAlignment = Enum.TextXAlignment.Left
-    header.Text = "POS CLUB         P  W  D  L  GF GA  GD PTS"
-    header.Parent = list
-
-    local serieAPlayoff = league.completed and league.playoffOnTie
-        and rows[17] and rows[18] and rows[17].points == rows[18].points
-    for rank, stat in ipairs(rows) do
-        local gd = stat.goalsFor - stat.goalsAgainst
-        local zone = ""
-        local rowColor = Color3.fromRGB(235, 235, 235)
-        if serieAPlayoff and (rank == 17 or rank == 18) then
-            zone = " PLAYOFF"
-            rowColor = Color3.fromRGB(255, 195, 90)
-        elseif rank > (#rows - league.directRelegation) then
-            zone = " DOWN"
-            rowColor = Color3.fromRGB(255, 120, 120)
-        elseif league.playoffPosition and rank == league.playoffPosition then
-            zone = " PLAYOFF"
-            rowColor = Color3.fromRGB(255, 195, 90)
-        elseif rank == 1 then
-            rowColor = Color3.fromRGB(255, 220, 90)
-        end
-
-        local row = Instance.new("TextLabel")
-        row.Name = "LeagueRow" .. rank
-        row.LayoutOrder = rank
-        row.ZIndex = 22
-        row.Size = UDim2.new(1, -8, 0, 23)
-        row.BackgroundColor3 = (rank % 2 == 0) and Color3.fromRGB(35, 39, 52) or Color3.fromRGB(27, 31, 43)
-        row.BorderSizePixel = 0
-        row.TextColor3 = rowColor
-        row.Font = Enum.Font.Code
-        row.TextSize = 9
-        row.TextXAlignment = Enum.TextXAlignment.Left
-        row.Text = string.format("%02d %-12s %2d %2d %2d %2d %2d %2d %+3d %3d%s",
-            rank, string.sub(stat.name, 1, 12), stat.played, stat.wins, stat.draws, stat.losses,
-            stat.goalsFor, stat.goalsAgainst, gd, stat.points, zone)
-        row.Parent = list
-    end
-    list.CanvasSize = UDim2.new(0, 0, 0, 26 + (#rows * 23))
-end
-
 local function createGameUI()
     if gameState.ui then gameState.ui:Destroy() end
     local gui=Instance.new("ScreenGui"); gui.Name="WC2026UI"; gui.ResetOnSpawn=false; gui.Parent=player.PlayerGui; gameState.ui=gui
-    local brd=Instance.new("Frame",gui); brd.Size=UDim2.new(0,240,0,88); brd.Position=UDim2.new(0,10,0,10)
+    local brd=Instance.new("Frame",gui); brd.Size=UDim2.new(0,300,0,88); brd.Position=UDim2.new(0,10,0,10)
     brd.BackgroundColor3=Color3.fromRGB(15,15,20); brd.BackgroundTransparency=0.2; brd.BorderSizePixel=0
     Instance.new("UICorner",brd).CornerRadius=UDim.new(0,10)
     gameState.hudFrame = brd
@@ -3532,9 +3381,14 @@ local function createGameUI()
     local scl=Instance.new("TextLabel",brd); scl.Size=UDim2.new(1,-12,0,18); scl.Position=UDim2.new(0,6,0,54)
     scl.BackgroundTransparency=1; scl.Text="RED 0 - 0 BLUE"; scl.TextColor3=Color3.new(1,1,1)
     scl.Font=Enum.Font.FredokaOne; scl.TextSize=14; scl.TextXAlignment=Enum.TextXAlignment.Left; gameState.scoreLbl=scl
+    local ll=Instance.new("TextLabel",brd); ll.Size=UDim2.new(1,-12,0,50); ll.Position=UDim2.new(0,6,0,74)
+    ll.BackgroundTransparency=1; ll.Text=""; ll.TextColor3=Color3.fromRGB(220,230,255)
+    ll.Font=Enum.Font.GothamBold; ll.TextSize=10; ll.TextXAlignment=Enum.TextXAlignment.Left
+    ll.TextYAlignment=Enum.TextYAlignment.Top; ll.Visible=false; gameState.leagueLbl=ll
     local tml=Instance.new("TextLabel",brd); tml.Size=UDim2.new(1,-12,0,14); tml.Position=UDim2.new(0,6,0,72)
     tml.BackgroundTransparency=1; tml.Text="H1 | 3:00"; tml.TextColor3=Color3.fromRGB(255,255,100)
     tml.Font=Enum.Font.FredokaOne; tml.TextSize=11; tml.TextXAlignment=Enum.TextXAlignment.Left
+    gameState.clockLbl=tml
     local pgl=Instance.new("TextLabel",gui); pgl.Size=UDim2.new(0,240,0,22); pgl.Position=UDim2.new(0,10,0,102)
     pgl.BackgroundColor3=Color3.fromRGB(20,20,30); pgl.BackgroundTransparency=0.15; pgl.BorderSizePixel=0
     Instance.new("UICorner",pgl).CornerRadius=UDim.new(0,8)
@@ -3542,95 +3396,6 @@ local function createGameUI()
     pgl.Text=""; pgl.TextColor3=Color3.fromRGB(255,215,0); pgl.Font=Enum.Font.FredokaOne; pgl.TextSize=14
     pgl.TextXAlignment=Enum.TextXAlignment.Center; pgl.Visible=false
     gameState.playerGoalLabel=pgl
-
-    -- League table panel (added without removing the existing HUD).
-    local leagueBtn = Instance.new("TextButton", gui)
-    leagueBtn.Name = "LeagueTableButton"
-    leagueBtn.Size = UDim2.new(0, 104, 0, 28)
-    leagueBtn.Position = UDim2.new(0, 10, 0, 130)
-    leagueBtn.BackgroundColor3 = Color3.fromRGB(35, 90, 145)
-    leagueBtn.Text = "LEAGUE TABLE"
-    leagueBtn.TextColor3 = Color3.new(1, 1, 1)
-    leagueBtn.TextSize = 12
-    leagueBtn.Font = Enum.Font.FredokaOne
-    leagueBtn.Visible = isLeagueMode()
-    Instance.new("UICorner", leagueBtn).CornerRadius = UDim.new(0, 7)
-    gameState.leagueButton = leagueBtn
-
-    local leaguePanel = Instance.new("Frame", gui)
-    leaguePanel.Name = "LeagueTablePanel"
-    leaguePanel.AnchorPoint = Vector2.new(0.5, 0.5)
-    leaguePanel.Size = UDim2.new(0.94, 0, 0.78, 0)
-    leaguePanel.Position = UDim2.new(0.5, 0, 0.5, 0)
-    leaguePanel.BackgroundColor3 = Color3.fromRGB(18, 22, 32)
-    leaguePanel.BorderSizePixel = 0
-    leaguePanel.Visible = false
-    leaguePanel.ZIndex = 20
-    Instance.new("UICorner", leaguePanel).CornerRadius = UDim.new(0, 12)
-    local leagueStroke = Instance.new("UIStroke", leaguePanel)
-    leagueStroke.Color = Color3.fromRGB(100, 165, 220)
-    leagueStroke.Thickness = 2
-
-    local leagueTitle = Instance.new("TextLabel", leaguePanel)
-    leagueTitle.ZIndex = 21
-    leagueTitle.Size = UDim2.new(1, -52, 0, 30)
-    leagueTitle.Position = UDim2.new(0, 10, 0, 5)
-    leagueTitle.BackgroundTransparency = 1
-    leagueTitle.Text = "LEAGUE TABLE"
-    leagueTitle.TextColor3 = Color3.fromRGB(255, 220, 100)
-    leagueTitle.TextSize = 18
-    leagueTitle.Font = Enum.Font.FredokaOne
-    leagueTitle.TextXAlignment = Enum.TextXAlignment.Left
-
-    local leagueClose = Instance.new("TextButton", leaguePanel)
-    leagueClose.ZIndex = 21
-    leagueClose.Size = UDim2.new(0, 32, 0, 28)
-    leagueClose.Position = UDim2.new(1, -40, 0, 5)
-    leagueClose.BackgroundColor3 = Color3.fromRGB(175, 55, 55)
-    leagueClose.Text = "X"
-    leagueClose.TextColor3 = Color3.new(1, 1, 1)
-    leagueClose.TextSize = 14
-    leagueClose.Font = Enum.Font.GothamBold
-    Instance.new("UICorner", leagueClose).CornerRadius = UDim.new(0, 6)
-
-    local leagueStatus = Instance.new("TextLabel", leaguePanel)
-    leagueStatus.ZIndex = 21
-    leagueStatus.Size = UDim2.new(1, -20, 0, 42)
-    leagueStatus.Position = UDim2.new(0, 10, 0, 38)
-    leagueStatus.BackgroundTransparency = 1
-    leagueStatus.Text = "League status"
-    leagueStatus.TextColor3 = Color3.fromRGB(200, 220, 240)
-    leagueStatus.TextSize = 11
-    leagueStatus.Font = Enum.Font.Gotham
-    leagueStatus.TextWrapped = true
-    leagueStatus.TextXAlignment = Enum.TextXAlignment.Left
-    leagueStatus.TextYAlignment = Enum.TextYAlignment.Center
-
-    local leagueScroll = Instance.new("ScrollingFrame", leaguePanel)
-    leagueScroll.ZIndex = 21
-    leagueScroll.Size = UDim2.new(1, -16, 1, -92)
-    leagueScroll.Position = UDim2.new(0, 8, 0, 84)
-    leagueScroll.BackgroundColor3 = Color3.fromRGB(22, 26, 38)
-    leagueScroll.BorderSizePixel = 0
-    leagueScroll.ScrollBarThickness = 6
-    leagueScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-    local leagueLayout = Instance.new("UIListLayout", leagueScroll)
-    leagueLayout.SortOrder = Enum.SortOrder.LayoutOrder
-    leagueLayout.Padding = UDim.new(0, 2)
-    gameState.leaguePanel = leaguePanel
-    gameState.leagueStatusLabel = leagueStatus
-    gameState.leagueRowsFrame = leagueScroll
-    gameState.leagueTitleLabel = leagueTitle
-
-    leagueBtn.MouseButton1Click:Connect(function()
-        if not isLeagueMode() then return end
-        leaguePanel.Visible = not leaguePanel.Visible
-        updateLeagueTableUI()
-    end)
-    leagueClose.MouseButton1Click:Connect(function()
-        leaguePanel.Visible = false
-    end)
-    updateLeagueTableUI()
     local sdl=Instance.new("TextLabel",gui); sdl.Size=UDim2.new(0,500,0,80); sdl.Position=UDim2.new(0.5,-250,0.25,-40)
     sdl.BackgroundTransparency=1; sdl.Text=""; sdl.TextColor3=Color3.fromRGB(255,80,80)
     sdl.Font=Enum.Font.FredokaOne; sdl.TextScaled=true
@@ -3903,7 +3668,6 @@ local function createGameUI()
         task.delay(2.5,function() gameState.playerSkillActive=false end)
     end)
     swb.MouseButton1Click:Connect(function()
-        if isLeagueMode() then return end
         if gameState.inPenaltyShootout or gameState.celebrating or gameState.isOnBench then return end
         gameState.playerTeam=(gameState.playerTeam=="Red") and "Blue" or "Red"
         gameState.playerDribbling=false; updatePlayerAppearance()
