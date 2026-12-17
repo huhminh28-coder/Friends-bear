@@ -13,10 +13,10 @@ local GOAL_WIDTH = 90
 local GOAL_HEIGHT = 32
 local AI_SPEED = 40
 local GK_SPEED = 65
-local HALF_TIME = 300
+local HALF_TIME = 240
 local HALF_BREAK = 20
 local FULL_BREAK = 30
-local EXTRA_TIME = 180
+local EXTRA_TIME = 120
 
 -- UPDATE MOVEMENT SPEEDS HERE
 local NORMAL_WALKSPEED = 30
@@ -2635,6 +2635,21 @@ local function startTimer()
                             gameState.paused = false
                             gameState.gameActive = true
                         end)
+                    elseif gameState.isExtraTime and gameState.currentHalf == 3 then
+                        -- Extra-time first half ended: play the second 2-minute half.
+                        task.spawn(function()
+                            gameState.restartCountdown = HALF_BREAK
+                            while gameState.restartCountdown > 0 do
+                                task.wait(1)
+                                gameState.restartCountdown = gameState.restartCountdown - 1
+                            end
+                            gameState.currentHalf = 4
+                            gameState.timeLeft = EXTRA_TIME
+                            gameState.stoppageTimeActive = false
+                            resetPositions("Red")
+                            gameState.paused = false
+                            gameState.gameActive = true
+                        end)
                     else
                         local isGroup = (getCurrentStage() == "GROUP STAGE" or gameState.tournamentType == "Friendly")
                         if isGroup then
@@ -2936,7 +2951,7 @@ local function createSettingsUI()
 
     msh(sc,670,"TOURNAMENT",Color3.fromRGB(255,215,0))
     local tFrame = Instance.new("Frame", sc)
-    tFrame.Size = UDim2.new(1, -24, 0, 320)
+    tFrame.Size = UDim2.new(1, -24, 0, 104)
     tFrame.Position = UDim2.new(0, 12, 0, 696)
     tFrame.BackgroundTransparency = 1
     
@@ -3152,6 +3167,16 @@ local function createSettingsUI()
     cl.MouseButton1Click:Connect(function() panel.Visible=false; gameState.settingsOpen=false end)
     xb.MouseButton1Click:Connect(function() panel.Visible=false; gameState.settingsOpen=false end)
     
+    -- Compact everything below the tournament selector to remove its unused vertical space.
+    local tournamentSpaceSaved = 216 -- 320px old frame minus 104px new frame
+    for _, child in ipairs(sc:GetChildren()) do
+        if child:IsA("GuiObject") and child ~= tFrame and child.Position.Y.Offset >= 1040 then
+            local p = child.Position
+            child.Position = UDim2.new(p.X.Scale, p.X.Offset, p.Y.Scale, p.Y.Offset - tournamentSpaceSaved)
+        end
+    end
+    sc.CanvasSize = UDim2.new(0, 0, 0, 2850 - tournamentSpaceSaved)
+
     gb.MouseButton1Click:Connect(function()
         gameState.settingsOpen=not gameState.settingsOpen; panel.Visible=gameState.settingsOpen
         if gameState.settingsOpen then
@@ -3205,7 +3230,7 @@ local function createGameUI()
     scl.BackgroundTransparency=1; scl.Text="RED 0 - 0 BLUE"; scl.TextColor3=Color3.new(1,1,1)
     scl.Font=Enum.Font.FredokaOne; scl.TextSize=14; scl.TextXAlignment=Enum.TextXAlignment.Left; gameState.scoreLbl=scl
     local tml=Instance.new("TextLabel",brd); tml.Size=UDim2.new(1,-12,0,14); tml.Position=UDim2.new(0,6,0,72)
-    tml.BackgroundTransparency=1; tml.Text="H1 | 3:00"; tml.TextColor3=Color3.fromRGB(255,255,100)
+    tml.BackgroundTransparency=1; tml.Text="H1 | 4:00"; tml.TextColor3=Color3.fromRGB(255,255,100)
     tml.Font=Enum.Font.FredokaOne; tml.TextSize=11; tml.TextXAlignment=Enum.TextXAlignment.Left
     local pgl=Instance.new("TextLabel",gui); pgl.Size=UDim2.new(0,240,0,22); pgl.Position=UDim2.new(0,10,0,102)
     pgl.BackgroundColor3=Color3.fromRGB(20,20,30); pgl.BackgroundTransparency=0.15; pgl.BorderSizePixel=0
@@ -3229,7 +3254,7 @@ local function createGameUI()
                 tml.Text=string.format("BREAK | %ds",gameState.restartCountdown); tml.TextColor3=Color3.fromRGB(255,220,100)
             else
                 local m=math.floor(math.max(0,gameState.timeLeft)/60); local s=math.max(0,gameState.timeLeft)%60
-                local hl=gameState.isExtraTime and "ET" or ("H"..gameState.currentHalf)
+                local hl=gameState.isExtraTime and ("ET"..tostring(gameState.currentHalf - 2)) or ("H"..gameState.currentHalf)
                 if gameState.stoppageTimeActive then hl=hl.."+" end
                 tml.Text=string.format("%s | %d:%02d",hl,m,s)
                 tml.TextColor3=gameState.stoppageTimeActive and Color3.fromRGB(255,150,50) or (gameState.isExtraTime and Color3.fromRGB(255,200,100) or Color3.fromRGB(255,255,100))
