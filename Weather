@@ -1,0 +1,1697 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local Lighting = game:GetService("Lighting")
+local SoundService = game:GetService("SoundService")
+local lp = Players.LocalPlayer
+
+pcall(function()
+    if getgenv and getgenv().__WeatherCleanup then
+        getgenv().__WeatherCleanup()
+    end
+end)
+
+local TEX = {
+    ripple = "rbxassetid://16587390596",  
+    heavy = "rbxassetid://17628471654",   
+    splash = "rbxassetid://1266170131",   
+    smoke = "rbxasset://textures/particles/smoke_main.dds", 
+}
+
+local SOUND_IDS = {
+    lightRain = "rbxassetid://140222159035827",
+    heavyRain = "rbxassetid://138707638985286",
+    heavyRain2 = "rbxassetid://138707638985286",
+    wind = "rbxassetid://93035214379043",
+    wind2 = "rbxassetid://93035214379043",
+    wind3 = "rbxassetid://93035214379043",
+    thunder1 = "rbxassetid://140089926923698",
+    thunder2 = "rbxassetid://140089926923698",
+    thunder3 = "rbxassetid://140089926923698",
+    sand = "rbxassetid://111018889043081",
+}
+
+local isTouch = UIS.TouchEnabled
+
+local WHITE = Color3.new(1, 1, 1)
+local BLUE = Color3.fromRGB(185, 200, 228)
+local WARM = Color3.fromRGB(222, 184, 125)
+local GREY = Color3.fromRGB(160, 168, 180)
+
+local BASE = {
+    rain = 0, tex = 0, snow = 0, sand = 0, mist = 0,
+    fall = 70, sfall = 5, wind = 0, snowWind = 0.1,
+    dark = 0, fog = 0, cloud = 0, thunder = 0, cool = 0, warm = 0, bloom = 0,
+    sfxL = 0, sfxH = 0, sfxW = 0, -- má»©c Ă¢m lÆ°á»£ng: mÆ°a nháº¹ / mÆ°a to / giĂ³ (Heavy vĂ  Thunder dĂ¹ng chung -> giá»¯ nguyĂªn khi Ä‘á»•i qua láº¡i)
+}
+local function P(t)
+    local r = {}
+    for k, v in pairs(BASE) do
+        if t[k] ~= nil then r[k] = t[k] else r[k] = v end
+    end
+    return r
+end
+
+local PRESETS = {
+    clear = P({}),
+    light = P({sfxL = 0.35, sfxW = 0.12, rain = 800, fall = 70, wind = 3, dark = 0.25, fog = 0.2, cloud = 0.55, bloom = 0.05}),
+    heavy = P({sfxH = 0.75, sfxW = 0.4, rain = 1300, tex = 300, mist = 60, fall = 95, wind = 9, dark = 0.55, fog = 0.5, cloud = 0.85, bloom = 0.05}),
+    snow = P({sfxW = 0.08, snow = 350, sfall = 5, wind = 2, snowWind = 0.1, dark = 0.15, fog = 0.3, cloud = 0.5, cool = 1, bloom = 0.25}),
+    blizzard = P({sfxW = 1, snow = 900, mist = 90, sfall = 22, wind = 26, snowWind = 0.55, dark = 0.35, fog = 0.8, cloud = 0.8, cool = 1, bloom = 0.3}),
+    storm = P({sfxH = 0.75, sfxW = 0.4, rain = 2200, tex = 380, mist = 70, fall = 110, wind = 20, dark = 0.8, fog = 0.6, cloud = 1, thunder = 1, bloom = 0.05}),
+    sand = P({sfxW = 0.88, sand = 260, wind = 22, dark = 0.3, fog = 1.4, cloud = 0, warm = 1, bloom = 0.2}),
+}
+local MODES = {
+    {"light", "Light\nRain"}, {"heavy", "Heavy\nRain"}, {"storm", "Thunder"},
+    {"snow", "Snow"}, {"blizzard", "Blizzard"}, {"sand", "Sand\nstorm"},
+}
+
+local cfg = {
+    enabled = true, preset = "light",
+    lightning = true, splash = true, drops = true, sound = true, indoor = true, clouds = true,
+    mobile = isTouch, mobileLevel = 2, footstep = true, bodySplash = true,
+    envOn = true, envBright = 0, envSat = 0, envContrast = 0, envExposure = 0, bloomMul = 1, tintMul = 1, cloudMul = 1,
+    rippleOpacity = 1, rippleStyle = "simple", 
+    rainMul = 1, snowMul = 1, sandMul = 1, windMul = 1, windDir = 45, area = 40, mistLayers = true, mistGap = 14,
+    thunderFreq = 8, dropSize = 1, streak = 3, darkMul = 1, fogMul = 1, fallMul = 1,
+    transition = 3, ripple = 1, rippleSize = 1, volume = 0.6, heavyFadeIn = 8,
+    -- Automation: Random Weather Cycle / Weather Lifecycle
+    autoCycle = false, modeDuration = 10, lifecycle = true, lifeTime = 10,
+    wsLight = true, wsHeavy = true, wsStorm = true, wsSnow = true, wsBlizzard = true, wsSand = true, wsClear = true,
+    -- Day / night cycle and night vision (nvMode: 1 Soft, 2 Normal, 3 Max)
+    dayCycle = false, dayLen = 10, nightVision = false, nvMode = 2,
+}
+local CFG_DEFAULT = {}
+for k, v in pairs(cfg) do CFG_DEFAULT[k] = v end
+local AUTO = {elapsed = 0, acc = 0, last = nil}
+-- UX gom toĂ n bá»™ tĂ­nh nÄƒng giao diá»‡n nĂ¢ng cao vĂ o 1 báº£ng Ä‘á»ƒ khĂ´ng vÆ°á»£t giá»›i háº¡n 200 local
+local UX = {
+    meta = {
+        sect = {}, fav = {},
+        keys = {toggle = "F6", light = "One", heavy = "Two", storm = "Three", snow = "Four", blizzard = "Five", sand = "Six"},
+        hkAlt = true, miniBar = false, autoLoad = false, autoSave = false,
+    },
+    items = {}, range = {}, undo = {}, sections = {}, vis = {},
+    http = game:GetService("HttpService"), dir = "WeatherConfigs",
+}
+UX.fs = type(writefile) == "function" and type(readfile) == "function"
+
+-- GUI preferences live in UX.meta.ui and are saved inside _ui.json (never inside weather configs)
+UX.uiDef = {
+    v = 1, theme = "dark", accent = "blue", custom = "5C8EFF",
+    anim = true, less = false, animSpeed = 1, intensity = 1, hover = true, opacity = 1, glass = true, compact = false, scale = 1,
+    notif = {on = true, weather = true, config = true, system = true, stamp = true, pos = "TR", dur = 4},
+    hud = {fps = false, time = false, pos = "TL"}, -- small FPS / clock readout pinned to a screen corner
+}
+UX.uiRule = {animSpeed = {0.5, 2}, intensity = {0.5, 2}, opacity = {0.3, 1}, scale = {0.8, 1.3}, dur = {1, 10}}
+UX.uiEnum = {
+    theme = {dark = true, midnight = true, ocean = true, forest = true, rose = true, mocha = true, light = true,
+        nord = true, sunset = true, aurora = true, crimson = true, sky = true,
+        dracula = true, graphite = true, cyberpunk = true, gruvbox = true, latte = true},
+    accent = {theme = true, blue = true, purple = true, green = true, orange = true, custom = true},
+    pos = {TR = true, TL = true, BR = true, BL = true},
+}
+function UX.copyTbl(t)
+    local r = {}
+    for k, v in pairs(t) do r[k] = type(v) == "table" and UX.copyTbl(v) or v end
+    return r
+end
+-- merge untrusted data into dst: known keys only, matching types, clamped numbers, valid enums
+function UX.mergeUI(dst, src, def)
+    for k, dv in pairs(def) do
+        local v = src[k]
+        if type(dv) == "table" then
+            if type(v) == "table" then UX.mergeUI(dst[k], v, dv) end
+        elseif type(v) == type(dv) then
+            local ok = true
+            if type(v) == "number" then
+                if v ~= v or v == math.huge or v == -math.huge then
+                    ok = false
+                elseif UX.uiRule[k] then
+                    v = math.clamp(v, UX.uiRule[k][1], UX.uiRule[k][2])
+                end
+            elseif type(v) == "string" then
+                if UX.uiEnum[k] then
+                    ok = UX.uiEnum[k][v] == true
+                elseif k == "custom" then
+                    ok = v:match("^%x%x%x%x%x%x$") ~= nil
+                end
+            end
+            if ok then dst[k] = v end
+        end
+    end
+end
+UX.meta.ui = UX.copyTbl(UX.uiDef)
+local cur = {}
+for k, v in pairs(BASE) do cur[k] = v end
+cur.indoor = 0
+
+local connections = {}
+local flash = 0
+local nextStrike = 4
+local idle = false
+local refreshers = {}
+local function refreshAll() for _, f in ipairs(refreshers) do pcall(f) end end
+
+local function make(class, props, parent)
+    local o = Instance.new(class)
+    for k, v in pairs(props) do o[k] = v end
+    o.Parent = parent
+    return o
+end
+local ROUND = 1.7 -- global roundness factor for every panel / card / button (tiny bars and dots keep their radius)
+local function corner(o, r)
+    r = r or 6
+    if r > 3 then r = math.floor(r * ROUND + 0.5) end
+    make("UICorner", {CornerRadius = UDim.new(0, r)}, o)
+end
+local function rnd() return math.random() * 2 - 1 end
+local function seq(...) return NumberSequence.new({...}) end
+local K = NumberSequenceKeypoint.new
+
+local gui = make("ScreenGui", {Name = "WeatherGui", ResetOnSpawn = false, IgnoreGuiInset = true,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling}, nil)
+do
+    local parented = false
+    if gethui then
+        local ok, h = pcall(gethui)
+        if ok and h then parented = pcall(function() gui.Parent = h end) end
+    end
+    if not parented then parented = pcall(function() gui.Parent = game:GetService("CoreGui") end) end
+    if not parented then gui.Parent = lp:WaitForChild("PlayerGui") end
+end
+
+local folder = make("Folder", {Name = "WeatherRoot"}, workspace)
+
+local origExp = Lighting.ExposureCompensation
+local cc = make("ColorCorrectionEffect", {Name = "WeatherCC", Enabled = true}, Lighting)
+local bloom = make("BloomEffect", {Name = "WeatherBloom", Intensity = 0, Size = 24, Threshold = 0.95, Enabled = false}, Lighting)
+
+local atm = Lighting:FindFirstChildOfClass("Atmosphere")
+local atmCreated = false
+if not atm then
+    atm = make("Atmosphere", {Name = "WeatherAtmosphere", Density = 0, Offset = 0, Haze = 0, Glare = 0,
+        Color = Color3.fromRGB(199, 199, 199), Decay = Color3.fromRGB(106, 112, 125)}, Lighting)
+    atmCreated = true
+end
+local atmOrig = {Density = atm.Density, Offset = atm.Offset, Color = atm.Color, Decay = atm.Decay,
+    Glare = atm.Glare, Haze = atm.Haze}
+
+local terrain = workspace:FindFirstChildOfClass("Terrain")
+local clouds, cloudsCreated, cloudOrig
+if terrain then
+    clouds = terrain:FindFirstChildOfClass("Clouds")
+    if not clouds then
+        clouds = make("Clouds", {Cover = 0, Density = 0, Enabled = true}, terrain)
+        cloudsCreated = true
+    end
+    cloudOrig = {Cover = clouds.Cover, Density = clouds.Density, Color = clouds.Color, Enabled = clouds.Enabled}
+end
+
+local function newGrid(n, props, thick)
+    local list = {isOff = true}
+    for i = 1, n * n do
+        local part = make("Part", {Anchored = true, CanCollide = false, CanTouch = false, CanQuery = false,
+            CastShadow = false, Transparency = 1, Size = Vector3.new(4, thick or 0.5, 4)}, folder)
+        local pe = make("ParticleEmitter", props, part)
+        list[i] = {part = part, pe = pe, ix = (i - 1) % n, iz = math.floor((i - 1) / n)}
+    end
+    return list
+end
+
+local rainGrid = newGrid(5, {
+    Enabled = false, Rate = 0, Color = ColorSequence.new(Color3.fromRGB(175, 190, 210)),
+    LightEmission = 0.15, LightInfluence = 0.5, LockedToPart = false,
+    Orientation = Enum.ParticleOrientation.FacingCameraWorldUp, EmissionDirection = Enum.NormalId.Bottom,
+    Size = NumberSequence.new(0.45), Squash = NumberSequence.new(3),
+    Transparency = seq(K(0, 0.8), K(0.1, 0.55), K(0.85, 0.55), K(1, 1)),
+    Lifetime = NumberRange.new(0.7), Speed = NumberRange.new(70, 80),
+}, 0.5)
+
+local texGrid = newGrid(4, {
+    Enabled = false, Rate = 0, Texture = TEX.heavy, Color = ColorSequence.new(Color3.fromRGB(200, 212, 230)),
+    LightEmission = 0.1, LightInfluence = 0.6, LockedToPart = false,
+    Orientation = Enum.ParticleOrientation.FacingCameraWorldUp, EmissionDirection = Enum.NormalId.Bottom,
+    Size = NumberSequence.new(6), Squash = NumberSequence.new(0),
+    Transparency = seq(K(0, 1), K(0.1, 0.5), K(0.85, 0.5), K(1, 1)),
+    Lifetime = NumberRange.new(0.7), Speed = NumberRange.new(90, 100),
+}, 0.5)
+
+local snowGrid = newGrid(5, {
+    Enabled = false, Rate = 0, Color = ColorSequence.new(WHITE),
+    LightEmission = 0.6, LightInfluence = 0.2, LockedToPart = false,
+    Orientation = Enum.ParticleOrientation.FacingCamera, EmissionDirection = Enum.NormalId.Bottom,
+    Size = NumberSequence.new(0.3), Rotation = NumberRange.new(0, 360), RotSpeed = NumberRange.new(-80, 80),
+    SpreadAngle = Vector2.new(30, 30),
+    Transparency = seq(K(0, 1), K(0.1, 0.15), K(0.9, 0.15), K(1, 1)),
+    Lifetime = NumberRange.new(8), Speed = NumberRange.new(4, 7),
+}, 0.5)
+
+-- Mist 3 táº§ng: [1] ngang ngÆ°á»i chÆ¡i, [2] dÆ°á»›i ngÆ°á»i chÆ¡i, [3] trĂªn ngÆ°á»i chÆ¡i
+-- dy = Ä‘á»™ lá»‡ch cao (táº§ng 2/3 cá»™ng/trá»« cfg.mistGap), wf = há»‡ sá»‘ giĂ³, rm = há»‡ sá»‘ lÆ°á»£ng háº¡t
+local MISTL = {}
+do
+    local props = {
+    Enabled = false, Rate = 0, Texture = TEX.smoke, Color = ColorSequence.new(Color3.fromRGB(200, 205, 215)),
+    LightEmission = 0.05, LightInfluence = 0.8, LockedToPart = false,
+    EmissionDirection = Enum.NormalId.Top, SpreadAngle = Vector2.new(180, 180),
+    Size = NumberSequence.new(16), Rotation = NumberRange.new(0, 360), RotSpeed = NumberRange.new(-8, 8),
+    Transparency = seq(K(0, 1), K(0.3, 0.84), K(0.7, 0.84), K(1, 1)),
+    Lifetime = NumberRange.new(5, 7), Speed = NumberRange.new(0.5, 2),
+}
+    MISTL[1] = {grid = newGrid(3, props, 5), dy = 2.5, wf = 0.3, rm = 1}
+    MISTL[2] = {grid = newGrid(3, props, 5), dy = -1, wf = 0.15, rm = 0.8}
+    MISTL[3] = {grid = newGrid(3, props, 5), dy = 1, wf = 0.55, rm = 0.8}
+end
+local mistGrid = MISTL[1].grid
+
+local sandGrid = newGrid(4, {
+    Enabled = false, Rate = 0, Texture = TEX.smoke, Color = ColorSequence.new(Color3.fromRGB(214, 178, 120)),
+    LightEmission = 0.05, LightInfluence = 0.6, LockedToPart = false,
+    EmissionDirection = Enum.NormalId.Top, SpreadAngle = Vector2.new(60, 60),
+    Size = seq(K(0, 6), K(1, 12)), Rotation = NumberRange.new(0, 360), RotSpeed = NumberRange.new(-30, 30),
+    Transparency = seq(K(0, 1), K(0.2, 0.68), K(0.8, 0.68), K(1, 1)),
+    Lifetime = NumberRange.new(2.5), Speed = NumberRange.new(0, 3),
+}, 8)
+
+local GRID_OF = {rain = rainGrid, tex = texGrid, snow = snowGrid, mist = mistGrid, mist2 = MISTL[2].grid, mist3 = MISTL[3].grid, sand = sandGrid}
+
+local function setOff(list)
+    if list.isOff then return end
+    for _, g in ipairs(list) do
+        g.pe.Rate = 0
+        g.pe.Enabled = false
+    end
+    list.isOff = true
+end
+
+local function updateGrid(list, c, R, height, acc, life, thick)
+    local n = math.sqrt(#list)
+    local cell = (R * 2) / n
+    local shift = acc * (0.5 * life * life)
+    for _, g in ipairs(list) do
+        local ox = (g.ix - (n - 1) / 2) * cell
+        local oz = (g.iz - (n - 1) / 2) * cell
+        if g.cell ~= cell then
+            g.cell = cell
+            g.part.Size = Vector3.new(cell, thick, cell)
+        end
+        g.part.Position = c + Vector3.new(ox, height, oz) - shift
+        g.cx, g.cz = c.X + ox, c.Z + oz
+    end
+end
+
+local RIPPLE_POOL = 24
+local ripples = {}
+for i = 1, RIPPLE_POOL do
+    local part = make("Part", {Anchored = true, CanCollide = false, CanTouch = false, CanQuery = false,
+        CastShadow = false, Transparency = 1, Size = Vector3.new(0.2, 0.1, 0.2)}, folder)
+    local base = {
+        Enabled = false, Rate = 0, Texture = TEX.splash, LockedToPart = false,
+        LightInfluence = 0.5, EmissionDirection = Enum.NormalId.Top,
+        Orientation = Enum.ParticleOrientation.VelocityPerpendicular, 
+        Speed = NumberRange.new(0.05, 0.1),
+    }
+    local function ring(extra)
+        local pr = {}
+        for k, v in pairs(base) do pr[k] = v end
+        for k, v in pairs(extra) do pr[k] = v end
+        return make("ParticleEmitter", pr, part)
+    end
+    ripples[i] = {
+        part = part,
+        a = ring({Color = ColorSequence.new(Color3.fromRGB(190, 205, 225)), LightEmission = 0.2,
+            Lifetime = NumberRange.new(0.5, 0.75), Transparency = seq(K(0, 0.6), K(0.2, 0.35), K(1, 1))}),
+        b = ring({Color = ColorSequence.new(WHITE), LightEmission = 0.5,
+            Lifetime = NumberRange.new(0.3, 0.45), Transparency = seq(K(0, 0.4), K(1, 1))}),
+        fa = ring({Color = ColorSequence.new(Color3.fromRGB(190, 205, 225)), LightEmission = 0.2,
+            Lifetime = NumberRange.new(0.5, 0.75), Transparency = seq(K(0, 0.6), K(0.2, 0.35), K(1, 1))}),
+        fb = ring({Color = ColorSequence.new(WHITE), LightEmission = 0.5,
+            Lifetime = NumberRange.new(0.3, 0.45), Transparency = seq(K(0, 0.4), K(1, 1))}),
+        d = make("ParticleEmitter", {Enabled = false, Rate = 0, LockedToPart = false, LightEmission = 0.4,
+            LightInfluence = 0.4, Color = ColorSequence.new(Color3.fromRGB(215, 225, 240)),
+            EmissionDirection = Enum.NormalId.Top, SpreadAngle = Vector2.new(35, 35),
+            Speed = NumberRange.new(2.5, 6), Acceleration = Vector3.new(0, -45, 0),
+            Lifetime = NumberRange.new(0.25, 0.4), Transparency = seq(K(0, 0.2), K(1, 1))}, part),
+    }
+end
+local rippleIdx, rippleAcc = 0, 0
+
+-- TĂ³e nÆ°á»›c trĂªn ngÆ°á»i chÆ¡i (mÆ°a + ngoĂ i trá»i): emitter quanh Ä‘áº§u/vai vĂ  quanh thĂ¢n
+local BODY = {on = false}
+do
+    local function mk(size)
+        return make("Part", {Anchored = true, CanCollide = false, CanTouch = false, CanQuery = false,
+            CastShadow = false, Transparency = 1, Size = size}, folder)
+    end
+    local function em(parent, props)
+        local pr = {
+            Enabled = false, Rate = 0, LockedToPart = false, LightEmission = 0.4, LightInfluence = 0.4,
+            Color = ColorSequence.new(Color3.fromRGB(215, 228, 245)), Acceleration = Vector3.new(0, -45, 0),
+            Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.25), NumberSequenceKeypoint.new(1, 1)}),
+        }
+        for k, v in pairs(props) do pr[k] = v end
+        return make("ParticleEmitter", pr, parent)
+    end
+    BODY.top = mk(Vector3.new(2.2, 0.2, 1.8))
+    BODY.mid = mk(Vector3.new(2.2, 2.6, 1.4))
+    BODY.topE = em(BODY.top, {EmissionDirection = Enum.NormalId.Top, SpreadAngle = Vector2.new(70, 70),
+        Speed = NumberRange.new(3, 7), Lifetime = NumberRange.new(0.25, 0.45),
+        Size = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.13), NumberSequenceKeypoint.new(1, 0.02)})})
+    BODY.midE = em(BODY.mid, {EmissionDirection = Enum.NormalId.Top, SpreadAngle = Vector2.new(180, 180),
+        Speed = NumberRange.new(1.5, 4), Lifetime = NumberRange.new(0.2, 0.35),
+        Size = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.1), NumberSequenceKeypoint.new(1, 0.02)})})
+end
+local lastRS, lastDS, lastRO
+
+local function applyRippleSize()
+    local s, ds = cfg.rippleSize, cfg.dropSize
+    local o = cfg.rippleOpacity
+    if s == lastRS and ds == lastDS and o == lastRO then return end
+    lastRS, lastDS, lastRO = s, ds, o
+    for _, r in ipairs(ripples) do
+        r.a.Size = seq(K(0, 0.15 * s, 0.05 * s), K(1, 1.3 * s, 0.5 * s))
+        r.b.Size = seq(K(0, 0.08 * s, 0.03 * s), K(1, 0.7 * s, 0.25 * s))
+        r.fa.Size = r.a.Size
+        r.fb.Size = r.b.Size
+        r.a.Transparency = seq(K(0, 1 - 0.4 * o), K(0.2, 1 - 0.65 * o), K(1, 1))
+        r.b.Transparency = seq(K(0, 1 - 0.6 * o), K(1, 1))
+        r.d.Size = seq(K(0, 0.12 * ds, 0.04 * ds), K(1, 0.02 * ds))
+    end
+end
+applyRippleSize()
+
+-- Realistic ripple = 25% sá»‘ lÆ°á»£ng cá»§a Simple (Simple: 600/s, mobile 200/s -> Realistic: 150/s, mobile 50/s)
+-- Pool decal táº¡o dáº§n theo nhu cáº§u (tá»‘i Ä‘a DECAL_POOL) Ä‘á»ƒ khĂ´ng tá»‘n tĂ i nguyĂªn khi dĂ¹ng Simple
+local DECAL_POOL = 225 -- ~150/s x tuá»•i thá» ~1.5s
+local decals = {}
+local decalIdx = 0
+
+-- Mobile mode profiles (used only while cfg.mobile is on), ordered by load: 1 = Lite (lowest), 2 = Balanced, 3 = High
+-- m = particle multiplier, area = max area scale, pool = ripple pool, cap = ripples/s cap, body/bodyMax = body-splash
+-- rate multiplier / cap, mid = middle body emitter, prop = props update interval, props = prop cap, decals = decal pool,
+-- layer = rate multiplier of the upper + lower mist/wind layers, lwind = wind strength multiplier of those two layers
+local MOB = {
+    {name = "Lite", m = 0.2, area = 2, pool = 5, cap = 80, body = 0.1, bodyMax = 4, mid = false, prop = 0.35, props = 40, decals = 30, layer = 0.15, lwind = 0.4},
+    {name = "Balanced", m = 0.5, area = 3, pool = 12, cap = 200, body = 0.3, bodyMax = 10, mid = false, prop = 0.2, props = 100, decals = 75, layer = 1, lwind = 1},
+    {name = "High", m = 0.7, area = 4, pool = 20, cap = 350, body = 0.5, bodyMax = 20, mid = true, prop = 0.15, props = 200, decals = 120, layer = 1, lwind = 1},
+}
+local function mobProfile()
+    return MOB[math.clamp(math.floor((tonumber(cfg.mobileLevel) or 2) + 0.5), 1, 3)]
+end
+local function decalPoolSize() return cfg.mobile and mobProfile().decals or DECAL_POOL end
+
+local function newDecal()
+    local part = make("Part", {Anchored = true, CanCollide = false, CanTouch = false, CanQuery = false,
+        CastShadow = false, Transparency = 1, Size = Vector3.new(0.3, 0.3, 0.05)}, folder)
+    local dec = make("Decal", {Face = Enum.NormalId.Front, Texture = TEX.ripple, Transparency = 1,
+        Color3 = Color3.fromRGB(235, 242, 255)}, part)
+    local d = {part = part, dec = dec, age = 0, life = 1.2, active = false}
+    decals[#decals + 1] = d
+    return d
+end
+
+local function spawnDecal(pos, normal, _, scale, foot)
+    local n = decalPoolSize()
+    local cnt = #decals
+    local d
+    for _ = 1, cnt do
+        decalIdx = decalIdx % cnt + 1
+        if not decals[decalIdx].active then d = decals[decalIdx] break end
+    end
+    if not d and cnt < n then d = newDecal() end
+    if not d then return end
+    d.age, d.life, d.active = 0, 1.2 + math.random() * 0.6, true
+    d.foot = foot
+    d.scale = scale or (0.6 + math.random() * 0.9) 
+    d.base = CFrame.lookAt(pos, pos + normal) * CFrame.Angles(0, 0, math.random() * math.pi * 2)
+    d.part.CFrame = d.base
+end
+
+local function updateDecals(dt)
+    local s = cfg.rippleSize
+    for _, d in ipairs(decals) do
+        if d.active then
+            d.age = d.age + dt
+            local t = d.age / d.life
+            if t >= 1 then
+                d.active = false
+                d.dec.Transparency = 1
+            else
+                local e = 1 - (1 - t) * (1 - t) 
+                local sz = (0.5 + 6.5 * e) * (d.scale or 1) * s
+                d.part.Size = Vector3.new(sz, sz, 0.05)
+                local tr = t < 0.1 and (1 - t / 0.1 * 0.9) or (0.1 + 0.9 * ((t - 0.1) / 0.9) ^ 1.25)
+                if not d.foot then tr = 1 - (1 - tr) * cfg.rippleOpacity end
+                d.dec.Transparency = tr
+            end
+        end
+    end
+end
+
+local function clearRipples()
+    for _, r in ipairs(ripples) do
+        r.a:Clear() r.b:Clear() r.fa:Clear() r.fb:Clear() r.d:Clear()
+    end
+    for _, d in ipairs(decals) do
+        d.active = false
+        d.dec.Transparency = 1
+    end
+end
+
+local rp = RaycastParams.new()
+rp.FilterType = Enum.RaycastFilterType.Exclude
+
+local function neon(parent, size, cf, col)
+    return make("Part", {Anchored = true, CanCollide = false, CanTouch = false, CanQuery = false,
+        CastShadow = false, Material = Enum.Material.Neon, Color = col, Size = size, CFrame = cf}, parent)
+end
+
+local function jag(a, b, steps, jitter)
+    local pts = {a}
+    for i = 1, steps - 1 do
+        pts[i + 1] = a:Lerp(b, i / steps) + Vector3.new(rnd(), rnd() * 0.3, rnd()) * jitter
+    end
+    pts[steps + 1] = b
+    return pts
+end
+
+local sounds = {}
+local function getSound(kind, looped)
+    local id = SOUND_IDS[kind]
+    if not id or id == "" then return nil end
+    if not sounds[kind] then
+        sounds[kind] = make("Sound", {Name = "Weather_" .. kind, SoundId = id, Looped = looped, Volume = 0}, SoundService)
+    end
+    return sounds[kind]
+end
+
+local function strike()
+    idle = false
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local camPos = cam.CFrame.Position
+    local a = math.random() * math.pi * 2
+    local dist = 120 + math.random() * 450
+    local base = Vector3.new(camPos.X + math.cos(a) * dist, camPos.Y - 4, camPos.Z + math.sin(a) * dist)
+    local filt = {folder}
+    if lp.Character then filt[2] = lp.Character end
+    rp.FilterDescendantsInstances = filt
+    local hit = workspace:Raycast(base + Vector3.new(0, 400, 0), Vector3.new(0, -800, 0), rp)
+    if hit then base = hit.Position end
+    local top = base + Vector3.new(rnd() * 30, 380 + math.random() * 120, rnd() * 30)
+
+    local bolt = make("Folder", {Name = "Bolt"}, folder)
+    local col = Color3.fromRGB(190, 210, 255)
+    local w = 1.6 + dist / 220
+    local parts = {}
+    local function addPath(pts, width)
+        for i = 1, #pts - 1 do
+            local p0, p1 = pts[i], pts[i + 1]
+            local l = (p1 - p0).Magnitude
+            if l > 0.01 then
+                local cf = CFrame.lookAt(p0, p1) * CFrame.new(0, 0, -l / 2)
+                table.insert(parts, {o = neon(bolt, Vector3.new(width * 2.6, width * 2.6, l), cf, col),
+                    i = neon(bolt, Vector3.new(width, width, l), cf, WHITE)})
+            end
+        end
+    end
+    local mainPath = jag(top, base, 16, 16)
+    addPath(mainPath, w)
+    for _ = 1, 3 do
+        local s = mainPath[math.random(3, 12)]
+        local dir = Vector3.new(rnd(), -0.4 - math.random() * 0.6, rnd()).Unit
+        addPath(jag(s, s + dir * (50 + math.random() * 80), 5, 10), w * 0.5)
+    end
+
+    local strength = math.clamp(1.3 - dist / 500, 0.25, 1)
+    flash = math.max(flash, strength)
+    task.delay(0.16, function() flash = math.max(flash, strength * 0.7) end)
+
+    local function setT(t)
+        for _, p in ipairs(parts) do
+            p.o.Transparency = 0.4 + 0.6 * t
+            p.i.Transparency = t
+        end
+    end
+    task.spawn(function()
+        setT(0) task.wait(0.08)
+        setT(1) task.wait(0.06)
+        setT(0.1) task.wait(0.12)
+        setT(0.6) task.wait(0.1)
+        bolt:Destroy()
+    end)
+
+    task.delay(dist / 330, function()
+        if cfg.sound then
+            for i = 1, 3 do
+                local snd = getSound("thunder" .. i, false)
+                if snd then
+                    snd.Volume = 1
+                    snd.TimePosition = 0
+                    snd:Play()
+                end
+            end
+        end
+    end)
+end
+
+local function applyEnvInner()
+    local k = cfg.envOn and 1 or 0 
+    local dk = math.clamp(cur.dark * cfg.darkMul * k, 0, 1.5)
+    local fg = math.clamp(cur.fog * cfg.fogMul * k, 0, 2)
+    local cool, warm = cur.cool * k, cur.warm * k
+    local dk1 = math.clamp(dk, 0, 1)
+    
+    local pres = math.clamp(math.max(cur.cloud, cur.dark, cur.fog, cur.cool, cur.warm), 0, 1) * k
+    local fl = flash * k
+
+    cc.Enabled = true
+    cc.Saturation = -0.25 * dk - 0.1 * cool + cfg.envSat * pres
+    cc.Contrast = 0.06 * dk + 0.05 * warm + cfg.envContrast * pres
+    cc.Brightness = -0.1 * dk + 0.03 * cool + 0.02 * warm + fl * 0.4 + cfg.envBright * pres
+    cc.TintColor = WHITE:Lerp(BLUE, math.clamp((dk * 0.5 + cool * 0.35) * cfg.tintMul, 0, 1))
+        :Lerp(WARM, math.clamp(warm * 0.5 * cfg.tintMul, 0, 1))
+    Lighting.ExposureCompensation = origExp - dk * 0.7 + fl * 1.2 + cfg.envExposure * pres
+
+    local bi = cur.bloom * cfg.bloomMul * k + fl * 1.2
+    bloom.Intensity = bi
+    bloom.Size = 24 + fl * 20
+    bloom.Enabled = bi > 0.01
+
+    atm.Density = math.clamp(atmOrig.Density + fg * 0.3, 0, 1)
+    atm.Haze = math.clamp(atmOrig.Haze + fg * 3, 0, 10)
+    atm.Color = atmOrig.Color:Lerp(GREY, math.clamp(fg, 0, 1) * 0.8):Lerp(WARM, math.clamp(warm, 0, 1) * 0.85)
+    local neutral = math.clamp(math.max(dk1, fg * 0.8), 0, 1)
+    atm.Decay = atmOrig.Decay:Lerp(Color3.fromRGB(95, 100, 112), neutral):Lerp(Color3.fromRGB(150, 110, 70), math.clamp(warm, 0, 1))
+    atm.Glare = atmOrig.Glare * (1 - dk1)
+
+    if clouds then
+        local cv = cfg.clouds and math.clamp(cur.cloud * cfg.cloudMul * k, 0, 1) or 0
+        clouds.Cover = cloudOrig.Cover + (0.95 - cloudOrig.Cover) * cv
+        clouds.Density = cloudOrig.Density + (0.9 - cloudOrig.Density) * cv
+        clouds.Color = cloudOrig.Color:Lerp(Color3.fromRGB(95, 100, 112), dk1)
+    end
+end
+local function applyEnv() pcall(applyEnvInner) end
+
+local function restoreEnv()
+    cfg.enabled = false
+    for k, v in pairs(BASE) do cur[k] = v end
+    cur.indoor = 0
+    flash = 0
+    for _, list in pairs(GRID_OF) do
+        setOff(list)
+        for _, g in ipairs(list) do g.pe:Clear() end
+    end
+    clearRipples()
+    applyEnv()
+    for _, s in pairs(sounds) do pcall(function() s.Volume = 0 s:Stop() end) end
+    idle = false
+    refreshAll()
+end
+
+local function setMode(key, fromAuto)
+    local t = PRESETS[key]
+    if not t then return end
+    -- chá»n tay -> chu ká»³ ngáº«u nhiĂªn táº¡m dá»«ng, khĂ´ng tranh quyá»n Ä‘iá»u khiá»ƒn
+    if not fromAuto and cfg.autoCycle then cfg.autoCycle = false end
+    cfg.preset = key
+    cfg.enabled = true
+    idle = false
+    for k, list in pairs(GRID_OF) do
+        if t[k] == 0 and not cfg.lifecycle then -- Lifecycle ON: Ä‘á»ƒ lerp má» dáº§n thay vĂ¬ ngáº¯t ngay
+            
+            cur[k] = 0
+            setOff(list)
+        end
+    end
+    if t.thunder == 0 and not cfg.lifecycle then cur.thunder = 0 end
+    nextStrike = 2
+    refreshAll()
+end
+
+--------------------------------------------------------------------
+-- RANDOM WEATHER CYCLE (Ä‘iá»u khiá»ƒn bá»Ÿi duy nháº¥t vĂ²ng step -> khĂ´ng thá»ƒ cháº¡y trĂ¹ng)
+--------------------------------------------------------------------
+AUTO.CATS = {
+    {id = "rain", name = "Rain", items = {{"light", "Light Rain", "wsLight"}, {"heavy", "Heavy Rain", "wsHeavy"},
+        {"storm", "Thunder", "wsStorm"}}},
+    {id = "snow", name = "Snow", items = {{"snow", "Snow", "wsSnow"}, {"blizzard", "Blizzard", "wsBlizzard"}}},
+    {id = "sand", name = "Sand", items = {{"sand", "Sandstorm", "wsSand"}}},
+    {id = "clear", name = "Clear Sky", items = {{"clear", "Clear Sky", "wsClear"}}},
+}
+AUTO.NAMES = {}
+for _, c in ipairs(AUTO.CATS) do
+    for _, it in ipairs(c.items) do AUTO.NAMES[it[1]] = {c.name, it[2]} end
+end
+
+function AUTO.enabled(key)
+    for _, c in ipairs(AUTO.CATS) do
+        for _, it in ipairs(c.items) do
+            if it[1] == key then return cfg[it[3]] == true end
+        end
+    end
+    return false
+end
+
+function AUTO.selected()
+    local n = 0
+    for _, c in ipairs(AUTO.CATS) do
+        for _, it in ipairs(c.items) do
+            if cfg[it[3]] then n = n + 1 end
+        end
+    end
+    return n
+end
+
+-- chá»n ngáº«u nhiĂªn: category (Ä‘Ă£ báº­t) -> preset (Ä‘Ă£ báº­t), bá» preset vá»«a dĂ¹ng náº¿u cĂ²n lá»±a chá»n khĂ¡c
+function AUTO.pick()
+    local pool = {}
+    for _, c in ipairs(AUTO.CATS) do
+        local items = {}
+        for _, it in ipairs(c.items) do
+            if cfg[it[3]] and it[1] ~= AUTO.last then items[#items + 1] = it[1] end
+        end
+        if #items > 0 then pool[#pool + 1] = items end
+    end
+    if #pool == 0 then
+        -- chá»‰ cĂ²n Ä‘Ăºng 1 preset kháº£ dá»¥ng: giá»¯ nguyĂªn, khĂ´ng táº¡o transition thá»«a
+        if AUTO.last and AUTO.enabled(AUTO.last) then return AUTO.last end
+        return nil
+    end
+    local items = pool[math.random(#pool)]
+    return items[math.random(#items)]
+end
+
+function AUTO.switchNow()
+    AUTO.elapsed = 0
+    local key = AUTO.pick()
+    if not key then return end
+    if key ~= cfg.preset then setMode(key, true) end
+    AUTO.last = key
+end
+
+function AUTO.remaining() return math.max(0, math.floor(cfg.modeDuration * 60 - AUTO.elapsed)) end
+-- shared automation state for the status line and the dashboard: "off" | "paused" | "active", plus a reason
+function AUTO.state()
+    if not cfg.autoCycle then return "off", "Random Weather Cycle is off" end
+    if AUTO.selected() == 0 then return "paused", "No weather modes selected" end
+    if not cfg.enabled then return "paused", "Weather is disabled" end
+    return "active", "Running"
+end
+
+function AUTO.statusText()
+    local nm = cfg.enabled and AUTO.NAMES[cfg.preset]
+    local now = nm and (nm[1] .. " > " .. nm[2]) or "Weather OFF"
+    if not cfg.autoCycle then return "Cycle OFF | Now: " .. now end
+    if AUTO.selected() == 0 then return "Paused: no weather selected" end
+    if not cfg.enabled then return "Paused: weather disabled" end
+    local left = AUTO.remaining()
+    return string.format("%s | next in %d:%02d", now, math.floor(left / 60), left % 60)
+end
+
+function AUTO.update(dt)
+    AUTO.acc = AUTO.acc + dt
+    if AUTO.acc >= 0.5 then
+        AUTO.acc = 0
+        if AUTO.label then AUTO.label.Text = AUTO.statusText() end
+        if UX.dashTick then UX.dashTick() end -- dashboard rides on the existing 0.5s tick
+    end
+    if not cfg.autoCycle or not cfg.enabled or AUTO.selected() == 0 then return end
+    if not AUTO.enabled(cfg.preset) then -- preset hiá»‡n táº¡i vá»«a bá»‹ bá» chá»n
+        AUTO.switchNow()
+        return
+    end
+    AUTO.elapsed = AUTO.elapsed + math.min(dt, 1) -- chá»‰ Ä‘á»•i thá»i lÆ°á»£ng thĂ¬ khĂ´ng reset timer
+    if AUTO.elapsed >= cfg.modeDuration * 60 then AUTO.switchNow() end
+end
+
+function AUTO.onToggle()
+    if cfg.autoCycle and AUTO.selected() > 0 then
+        cfg.enabled = true
+        idle = false
+        AUTO.last = cfg.preset
+        AUTO.switchNow()
+    end
+    refreshAll()
+end
+
+--------------------------------------------------------------------
+-- Weather state tracking (single central place that detects real transitions)
+--------------------------------------------------------------------
+UX.WNAME = {clear = "Clear Sky", light = "Light Rain", heavy = "Heavy Rain", storm = "Thunderstorm", snow = "Snow",
+    blizzard = "Blizzard", sand = "Sandstorm", off = "Weather Off"}
+function UX.wxKey() return cfg.enabled and cfg.preset or "off" end
+-- called once per frame from step(); fires callbacks only when the (enabled, preset) state really changed
+function UX.wxWatch()
+    local st = UX.wxKey()
+    if UX.wxPrev == nil then -- first call only records the baseline (no notification at start-up)
+        UX.wxPrev, UX.cycPrev = st, cfg.autoCycle
+        return
+    end
+    if st ~= UX.wxPrev then
+        local prev = UX.wxPrev
+        UX.wxPrev = st
+        if UX.onWeather then pcall(UX.onWeather, prev, st) end
+    end
+    if cfg.autoCycle ~= UX.cycPrev then
+        UX.cycPrev = cfg.autoCycle
+        if UX.onCycle then pcall(UX.onCycle, cfg.autoCycle) end
+    end
+end
+
+--------------------------------------------------------------------
+-- UX: lÆ°u/nhá»› UI, yĂªu thĂ­ch, undo, tĂ¬m kiáº¿m, Ă¡p dá»¥ng config
+--------------------------------------------------------------------
+function UX.vp()
+    local cam = workspace.CurrentCamera
+    return cam and cam.ViewportSize or Vector2.new(800, 600)
+end
+
+function UX.refreshUndo()
+    if UX.undoBtn then UX.undoBtn.Text = "Undo (" .. #UX.undo .. ")" end
+end
+function UX.push(key, old)
+    if UX.noUndo or old == nil then return end
+    local st = UX.undo
+    st[#st + 1] = {key, old}
+    if #st > 40 then table.remove(st, 1) end
+    UX.refreshUndo()
+end
+function UX.doUndo()
+    local e = table.remove(UX.undo)
+    if not e then return end
+    UX.noUndo = true
+    cfg[e[1]] = e[2]
+    if e[1] == "enabled" then idle = false end
+    refreshAll()
+    UX.noUndo = false
+    UX.refreshUndo()
+end
+
+-- Ă¡p dá»¥ng báº£ng cáº¥u hĂ¬nh (load / import): chá»‰ nháº­n key Ä‘Ă£ cĂ³, Ä‘Ăºng kiá»ƒu, sá»‘ Ä‘Æ°á»£c káº¹p trong khoáº£ng cá»§a slider
+function UX.applyData(data)
+    if type(data) ~= "table" then error("bad data") end
+    for k, v in pairs(data) do
+        if type(k) == "string" and cfg[k] ~= nil and type(cfg[k]) == type(v) then
+            if type(v) == "number" then
+                if v ~= v or v == math.huge or v == -math.huge then
+                    v = cfg[k]
+                else
+                    local r = UX.range[k]
+                    if r then v = math.clamp(v, r[1], r[2]) end
+                end
+            end
+            if k == "rippleStyle" and v ~= "simple" and v ~= "realistic" then v = cfg[k] end
+            cfg[k] = v
+        end
+    end
+    if data.autoCycle == nil then cfg.autoCycle = false end -- config cÅ© khĂ´ng cĂ³ chu ká»³
+    if not PRESETS[cfg.preset] then cfg.preset = "light" end
+    local en = cfg.enabled
+    setMode(cfg.preset, true)
+    cfg.enabled = en
+    AUTO.elapsed, AUTO.last = 0, cfg.preset
+    UX.cycPrev = cfg.autoCycle -- a config load is not a cycle toggle
+    idle = false
+    refreshAll()
+end
+
+-- lÆ°u UI (vá»‹ trĂ­, kĂ­ch thÆ°á»›c, má»¥c Ä‘ang má»Ÿ, phĂ­m táº¯t, yĂªu thĂ­ch...) vĂ o WeatherConfigs/_ui.json
+function UX.saveUI()
+    if UX.pending then return end
+    UX.pending = true
+    task.delay(0.6, function()
+        UX.pending = false
+        if UX.writeUI then pcall(UX.writeUI) end
+    end)
+end
+function UX.loadUI()
+    local json
+    if UX.fs then
+        local ok, r = pcall(readfile, UX.dir .. "/_ui.json")
+        if ok then json = r end
+    else
+        pcall(function() if getgenv then json = getgenv().__WeatherUI end end)
+    end
+    if type(json) ~= "string" then return end
+    local ok, d = pcall(function() return UX.http:JSONDecode(json) end)
+    if not ok or type(d) ~= "table" then return end
+    local m = UX.meta
+    -- khĂ´ng khĂ´i phá»¥c vá»‹ trĂ­ GUI tá»« láº§n trÆ°á»›c (x, y, mx, my, ix, iy); chá»‰ giá»¯ kĂ­ch thÆ°á»›c
+    for _, k in ipairs({"w", "h"}) do
+        if type(d[k]) == "number" then m[k] = d[k] end
+    end
+    for _, k in ipairs({"min", "autoLoad", "autoSave", "miniBar", "hkAlt"}) do
+        if type(d[k]) == "boolean" then m[k] = d[k] end
+    end
+    if type(d.last) == "string" then m.last = d.last end
+    if type(d.ui) == "table" then UX.mergeUI(m.ui, d.ui, UX.uiDef) end
+    m.ui.anim = true -- the old "GUI animations" switch is gone: GUI motion is always on, "Less animation" only simplifies minimize/restore
+    for _, grp in ipairs({"sect", "fav", "keys"}) do
+        if type(d[grp]) == "table" then
+            for k, v in pairs(d[grp]) do
+                if type(k) == "string" and (type(v) == "boolean" or type(v) == "string") then m[grp][k] = v end
+            end
+        end
+    end
+end
+
+function UX.toggleFav(key)
+    UX.meta.fav[key] = (not UX.meta.fav[key]) or nil
+    UX.applyFav()
+    UX.saveUI()
+end
+function UX.holdFav(b, key) -- mobile: giá»¯ ~0.6s Ä‘á»ƒ Ä‘Ă¡nh dáº¥u yĂªu thĂ­ch
+    b.InputBegan:Connect(function(input)
+        if input.UserInputType ~= Enum.UserInputType.Touch then return end
+        local p0 = input.Position
+        task.delay(0.6, function()
+            local st = input.UserInputState
+            if st ~= Enum.UserInputState.End and st ~= Enum.UserInputState.Cancel
+                and (input.Position - p0).Magnitude < 10 then
+                UX.longKey = key
+                UX.toggleFav(key)
+            end
+        end)
+    end)
+end
+
+local propTimer = 0
+local footDist, footSide = 0, 1
+local covered = 0
+local floorY = nil
+
+local function isCovered(x, y, z)
+    local r = workspace:Raycast(Vector3.new(x, y, z), Vector3.new(0, 250, 0), rp)
+    if not r then return false end
+    return r.Instance == terrain or r.Instance.Transparency < 0.9
+end
+
+local function feed(list, on, fn)
+    if not on then setOff(list) return end
+    list.isOff = false
+    for i, g in ipairs(list) do fn(g, i) end
+end
+
+local function step(dt)
+    if not folder.Parent then folder.Parent = workspace end
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local camPos = cam.CFrame.Position
+    local char = lp.Character
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local center = hrp and hrp.Position or camPos
+    local camDist = (camPos - center).Magnitude
+    local mob = cfg.mobile and mobProfile()
+
+    AUTO.update(dt)
+    UX.wxWatch() -- central weather transition detection (notifications)
+
+    local target = (cfg.enabled and PRESETS[cfg.preset]) or PRESETS.clear
+    local tt = cfg.lifecycle and cfg.lifeTime or cfg.transition -- Lifecycle ON: fade dĂ i vĂ  mÆ°á»£t
+    local alpha = 1 - math.exp(-3 * dt / math.max(tt, 0.1))
+    for k, v in pairs(target) do cur[k] = cur[k] + (v - cur[k]) * alpha end
+
+    if (not cfg.enabled or cfg.preset == "clear") and flash <= 0 and cur.rain + cur.snow + cur.sand + cur.mist + cur.tex < 1
+        and cur.dark < 0.01 and cur.fog < 0.01 and cur.cloud < 0.01 then
+        if idle then return end
+        for k, v in pairs(BASE) do cur[k] = v end
+        cur.indoor = 0
+        for _, sn in pairs(sounds) do pcall(function() sn.Volume = 0 sn:Stop() end) end
+        idle = true
+    else
+        idle = false
+    end
+
+    local filt = {folder}
+    if char then filt[2] = char end
+    rp.FilterDescendantsInstances = filt
+
+    cur.indoor = cur.indoor + (covered - cur.indoor) * math.min(1, dt * 3)
+
+    local t = os.clock()
+    local gust = 1 + 0.35 * math.sin(t * 0.7) + 0.15 * math.sin(t * 2.3)
+    local dir = math.rad(cfg.windDir)
+    local windVec = Vector3.new(math.cos(dir), 0, math.sin(dir)) * cur.wind * cfg.windMul * gust
+
+    local m = mob and mob.m or 1
+    local R = cfg.area + camDist * 0.8
+    local areaScale = math.min((R / cfg.area) ^ 2, mob and mob.area or 6)
+    local rainRate = cur.rain * cfg.rainMul * areaScale * m
+    local texRate = cur.tex * cfg.rainMul * areaScale * m
+    local snowRate = cur.snow * cfg.snowMul * areaScale * m
+    local sandRate = cur.sand * cfg.sandMul * m
+    local mistRate = cur.mist * m
+    local rainFall = math.max(cur.fall * cfg.fallMul, 5)
+    local snowFall = math.max(cur.sfall * cfg.fallMul, 1)
+    local extraH = math.max(0, camPos.Y - center.Y)
+    local H, Hs = 45 + extraH, 30 + extraH
+    local rainLife = (H + 4) / rainFall
+    local snowLife = (Hs + 6) / snowFall
+    local snowWind = windVec * cur.snowWind
+    local sandAcc = windVec * 0.6
+    local sandLife = 2.5
+
+    local rainOn, texOn, snowOn = rainRate > 0.5, texRate > 0.5, snowRate > 0.5
+    local sandOn, mistOn = sandRate > 0.5, mistRate > 0.5
+    local anyPrecip = rainOn or texOn or snowOn or sandOn or mistOn
+
+    if anyPrecip then
+        updateGrid(rainGrid, center, R, H, windVec, rainLife, 0.5)
+        if texOn then updateGrid(texGrid, center, R, H, windVec, rainLife, 0.5) end
+        if snowOn then updateGrid(snowGrid, center, R, Hs, snowWind, snowLife, 0.5) end
+        if mistOn then
+            updateGrid(MISTL[1].grid, center, R, MISTL[1].dy, windVec * MISTL[1].wf, 6, 5)
+            if cfg.mistLayers then
+                updateGrid(MISTL[2].grid, center, R, 2.5 - cfg.mistGap, windVec * MISTL[2].wf, 6, 5)
+                updateGrid(MISTL[3].grid, center, R, 2.5 + cfg.mistGap, windVec * MISTL[3].wf, 6, 5)
+            end
+        end
+        if sandOn then updateGrid(sandGrid, center, R, 4, sandAcc, sandLife, 8) end
+    end
+
+    updateDecals(dt)
+    if cfg.splash then
+        local splashRate = rainRate * 0.3
+        local real = cfg.rippleStyle == "realistic"
+        local sum = splashRate
+        if sum > 1 then
+            local poolN = mob and mob.pool or RIPPLE_POOL
+            local simpleCap = mob and mob.cap or 600
+            local cap = real and (simpleCap * 0.25) or simpleCap
+            local total = math.min(sum * cfg.ripple, cap)
+            rippleAcc = rippleAcc + total * dt
+            local n = math.min(math.floor(rippleAcc), poolN)
+            rippleAcc = rippleAcc - math.floor(rippleAcc)
+            if n > 0 then
+                applyRippleSize()
+                local Rs = math.min(R, 28 + camDist * 0.5)
+                local fallbackLeft = 3
+                for _ = 1, n do
+                    local a = math.random() * math.pi * 2
+                    local d = math.sqrt(math.random()) * Rs
+                    local o = Vector3.new(center.X + math.cos(a) * d, center.Y + 25, center.Z + math.sin(a) * d)
+                    local hit = workspace:Raycast(o, Vector3.new(0, -80, 0), rp)
+                    if hit and hit.Normal.Y > 0.7 then
+                        if real then
+                            spawnDecal(hit.Position + hit.Normal * 0.04, hit.Normal, poolN)
+                        else
+                            rippleIdx = rippleIdx % poolN + 1
+                            local r = ripples[rippleIdx]
+                            r.part.Position = hit.Position + Vector3.new(0, 0.06, 0)
+                            r.a:Emit(1)
+                            r.b:Emit(1)
+                        end
+                        if cfg.drops then
+                            rippleIdx = rippleIdx % poolN + 1
+                            local r = ripples[rippleIdx]
+                            r.part.Position = hit.Position + Vector3.new(0, 0.06, 0)
+                            r.d:Emit(math.random(1, 2))
+                        end
+                    elseif not hit and floorY and fallbackLeft > 0 then
+                        
+                        fallbackLeft = fallbackLeft - 1
+                        rippleIdx = rippleIdx % poolN + 1
+                        local r = ripples[rippleIdx]
+                        r.part.Position = Vector3.new(center.X + rnd() * 6, floorY + 0.06, center.Z + rnd() * 6)
+                        r.d:Emit(1)
+                    end
+                end
+            end
+        end
+    end
+
+    if cfg.footstep and hrp and cur.rain > 100 and cur.indoor < 0.5 then
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum and hum.Health > 0 and hum.FloorMaterial ~= Enum.Material.Air then
+            local v = hrp.AssemblyLinearVelocity
+            local speed = Vector3.new(v.X, 0, v.Z).Magnitude
+            if speed > 2 then
+                footDist = footDist + speed * dt
+                local stride = math.clamp(speed * 0.17, 2, 4)
+                if footDist >= stride then
+                    footDist = 0
+                    footSide = -footSide
+                    local origin = hrp.Position + hrp.CFrame.RightVector * (0.8 * footSide)
+                    local hit = workspace:Raycast(origin, Vector3.new(0, -8, 0), rp)
+                    if hit and hit.Normal.Y > 0.7 then
+                        local poolN = mob and mob.pool or RIPPLE_POOL
+                        if cfg.rippleStyle == "realistic" then
+                            spawnDecal(hit.Position + hit.Normal * 0.04, hit.Normal, poolN, 0.45 + math.random() * 0.25, true)
+                        else
+                            rippleIdx = rippleIdx % poolN + 1
+                            local r = ripples[rippleIdx]
+                            r.part.Position = hit.Position + Vector3.new(0, 0.06, 0)
+                            r.fa:Emit(1)
+                            r.fb:Emit(1)
+                        end
+                        if cfg.drops then
+                            rippleIdx = rippleIdx % poolN + 1
+                            local r = ripples[rippleIdx]
+                            r.part.Position = hit.Position + Vector3.new(0, 0.06, 0)
+                            r.d:Emit(math.random(3, 5))
+                        end
+                    end
+                end
+            end
+        end
+    else
+        footDist = 0
+    end
+
+    -- tĂ³e nÆ°á»›c trĂªn ngÆ°á»i: chá»‰ khi Ä‘ang mÆ°a + ngoĂ i trá»i; mobile giáº£m máº¡nh (1 emitter, rate tháº¥p)
+    do
+        local rate = 0
+        if cfg.bodySplash and hrp and cur.rain > 50 then
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            if hum and hum.Health > 0 then
+                rate = cur.rain * cfg.rainMul / 60 * math.clamp(1 - cur.indoor * 1.6, 0, 1)
+                if mob then rate = math.min(rate * mob.body, mob.bodyMax) end
+            end
+        end
+        if rate > 0.5 then
+            local sz = 0.13 * cfg.dropSize
+            BODY.top.Position = hrp.Position + Vector3.new(0, 1.9, 0)
+            BODY.topE.Rate = rate
+            BODY.topE.Enabled = true
+            BODY.topE.Size = NumberSequence.new({NumberSequenceKeypoint.new(0, sz), NumberSequenceKeypoint.new(1, sz * 0.15)})
+            if mob and not mob.mid then
+                BODY.midE.Enabled = false
+            else
+                BODY.mid.Position = hrp.Position
+                BODY.midE.Rate = rate * 0.6
+                BODY.midE.Enabled = true
+            end
+            BODY.on = true
+        elseif BODY.on then
+            BODY.on = false
+            BODY.topE.Enabled, BODY.midE.Enabled = false, false
+            BODY.topE.Rate, BODY.midE.Rate = 0, 0
+        end
+    end
+
+    propTimer = propTimer + dt
+    if propTimer >= (mob and mob.prop or 0.1) then
+        propTimer = 0
+        local cap = mob and mob.props or 400
+        local cy = center.Y + 1
+
+        if anyPrecip then
+            if cfg.indoor then
+                covered = isCovered(center.X, center.Y, center.Z) and 1 or 0
+            else
+                covered = 0
+            end
+            local fh = workspace:Raycast(center, Vector3.new(0, -14, 0), rp)
+            floorY = fh and fh.Position.Y or nil
+
+            for _, g in ipairs(rainGrid) do
+                local tg = (cfg.indoor and isCovered(g.cx or center.X, cy, g.cz or center.Z)) and 0 or 1
+                local c0 = g.cover or tg
+                g.cover = c0 + (tg - c0) * 0.5
+            end
+        end
+
+        local cell = (R * 2) / 5
+        local function coverAt(x, z)
+            local ix = math.clamp(math.floor((x - (center.X - R)) / cell), 0, 4)
+            local iz = math.clamp(math.floor((z - (center.Z - R)) / cell), 0, 4)
+            return rainGrid[iz * 5 + ix + 1].cover or 1
+        end
+
+        local eachR = rainRate / #rainGrid
+        feed(rainGrid, rainOn, function(g)
+            local e = eachR * (g.cover or 1)
+            local pe = g.pe
+            pe.Rate = math.min(e, cap)
+            pe.Enabled = e > 0.5
+            pe.Lifetime = NumberRange.new(rainLife)
+            pe.Speed = NumberRange.new(rainFall * 0.9, rainFall * 1.1)
+            pe.Acceleration = windVec
+            pe.Squash = NumberSequence.new(cfg.streak)
+            pe.Size = NumberSequence.new(0.45 * cfg.dropSize)
+        end)
+
+        local eachT = texRate / #texGrid
+        feed(texGrid, texOn, function(g)
+            local e = eachT * coverAt(g.cx, g.cz)
+            local pe = g.pe
+            pe.Rate = math.min(e, cap)
+            pe.Enabled = e > 0.5
+            pe.Lifetime = NumberRange.new(rainLife)
+            pe.Speed = NumberRange.new(rainFall * 0.95, rainFall * 1.15)
+            pe.Acceleration = windVec
+            pe.Size = NumberSequence.new(6 * cfg.dropSize)
+        end)
+
+        local eachS = snowRate / #snowGrid
+        local spread = cur.snowWind > 0.3 and 10 or 30
+        feed(snowGrid, snowOn, function(g)
+            local e = eachS * coverAt(g.cx, g.cz)
+            local pe = g.pe
+            pe.Rate = math.min(e, cap)
+            pe.Enabled = e > 0.5
+            pe.Lifetime = NumberRange.new(snowLife)
+            pe.Speed = NumberRange.new(snowFall * 0.8, snowFall * 1.4)
+            pe.Acceleration = snowWind
+            pe.SpreadAngle = Vector2.new(spread, spread)
+            pe.Size = NumberSequence.new(0.3 * cfg.dropSize)
+        end)
+
+        for li, L in ipairs(MISTL) do
+            local layerOn = mistOn and (li == 1 or cfg.mistLayers)
+            local lr, lw = 1, 1
+            if li > 1 and mob then lr, lw = mob.layer, mob.lwind end -- upper + lower layers: thinner and calmer on mobile
+            local eachM = mistRate * L.rm * lr / #L.grid
+            feed(L.grid, layerOn, function(g)
+                local pe = g.pe
+                pe.Rate = math.min(eachM, 40)
+                pe.Enabled = eachM > 0.3
+                pe.Acceleration = windVec * L.wf * lw
+            end)
+        end
+
+        local eachD = sandRate / #sandGrid
+        feed(sandGrid, sandOn, function(g)
+            local pe = g.pe
+            pe.Rate = math.min(eachD, cap)
+            pe.Enabled = eachD > 0.3
+            pe.Acceleration = sandAcc
+        end)
+    end
+
+    if cfg.lightning and cur.thunder > 0.5 then
+        nextStrike = nextStrike - dt
+        if nextStrike <= 0 then
+            strike()
+            nextStrike = (60 / math.max(cfg.thunderFreq, 0.5)) * (0.5 + math.random())
+        end
+    end
+    flash = math.max(0, flash - dt * 2.2)
+
+    applyEnv()
+
+    -- Ă‚m thanh: má»©c vol láº¥y tá»« preset (cur.sfxL / sfxH / sfxW) nĂªn Heavy Rain <-> Thunder giá»¯ nguyĂªn
+    -- Ă¢m thanh, chá»‰ crossfade khi Ä‘á»•i sang loáº¡i khĂ¡c (nháº¹ / tuyáº¿t / cĂ¡t / quang)
+    local ind = 1 - cur.indoor * 0.6
+    local vm = cfg.volume * 1.35
+    local rainL = cfg.sound and math.clamp(vm * cur.sfxL * cfg.rainMul * ind, 0, 1) or 0
+    local rainH = cfg.sound and math.clamp(vm * cur.sfxH * cfg.rainMul * ind, 0, 1) or 0
+    local windVol = cfg.sound and math.clamp(vm * math.clamp(cur.sfxW * cfg.windMul, 0, 1), 0, 1) or 0
+    local soundTargets = {
+        lightRain = rainL,
+        heavyRain = rainH,
+        heavyRain2 = rainH,
+        wind = windVol,
+        wind2 = windVol,
+        wind3 = windVol * math.clamp(cur.warm, 0, 1),
+        sand = 0,
+    }
+    for kind, tv in pairs(soundTargets) do
+        local snd = sounds[kind]
+        if tv > 0.01 and not snd then
+            snd = getSound(kind, true)
+        end
+        if snd then
+            if kind == "heavyRain" or kind == "heavyRain2" then
+                -- Heavy Rain: rĂµ dáº§n trong cfg.heavyFadeIn giĂ¢y (tÄƒng tuyáº¿n tĂ­nh), giáº£m thĂ¬ theo nhá»‹p thÆ°á»ng
+                if tv > snd.Volume then
+                    snd.Volume = math.min(tv, snd.Volume + math.max(tv, 0.05) * dt / math.max(cfg.heavyFadeIn, 0.5))
+                else
+                    snd.Volume = snd.Volume + (tv - snd.Volume) * math.min(1, dt * 5)
+                end
+                if tv > 0.01 and not snd.IsPlaying then snd:Play() end
+                if tv <= 0.01 and snd.Volume < 0.01 and snd.IsPlaying then snd:Stop() end
+            elseif kind == "wind" or kind == "wind2" or kind == "wind3" then
+                local alpha = math.min(1, dt / 0.2)
+                snd.Volume = snd.Volume + (tv - snd.Volume) * alpha
+                if tv > 0.01 and not snd.IsPlaying then snd:Play() end
+                if tv <= 0.01 and snd.Volume < 0.005 and snd.IsPlaying then
+                    snd.Volume = 0
+                    snd:Stop()
+                end
+            else
+                snd.Volume = snd.Volume + (tv - snd.Volume) * math.min(1, dt * 5)
+                if tv > 0.01 and not snd.IsPlaying then snd:Play() end
+                if tv <= 0.01 and snd.Volume < 0.01 and snd.IsPlaying then snd:Stop() end
+            end
+        end
+    end
+end
+
+local warned = false
+table.insert(connections, RunService.RenderStepped:Connect(function(dt)
+    local ok, err = pcall(step, dt)
+    if not ok and not warned then
+        warned = true
+        warn("[Weather] " .. tostring(err))
+    end
+end))
+
+----------------------------------------------------------------
+-- Day / night cycle + night vision. Own loop: step() sleeps while the sky is clear, these must keep running.
+----------------------------------------------------------------
+do -- own scope: keeps the chunk under the 200 local limit
+-- full-bright: only the dark parts get lighter. Ambient light is raised to a floor per channel (never lowered),
+-- so lit areas stay as they are and there is no tint / color change.
+local NV_MODES = {
+    {name = "Soft", floor = 0.35},
+    {name = "Normal", floor = 0.60},
+    {name = "Max", floor = 0.90},
+}
+UX.NV_MODES = NV_MODES
+local nvSaved, nvK = nil, 0
+local function nvRestore()
+    if nvSaved then
+        Lighting.Ambient, Lighting.OutdoorAmbient = nvSaved.A, nvSaved.O
+        nvSaved = nil
+    end
+end
+function UX.nvCleanup() pcall(nvRestore) end
+local function lift(c, f, k) -- per channel: from c toward max(c, f) by k
+    return Color3.new(c.R + (math.max(c.R, f) - c.R) * k, c.G + (math.max(c.G, f) - c.G) * k, c.B + (math.max(c.B, f) - c.B) * k)
+end
+table.insert(connections, RunService.Heartbeat:Connect(function(dt)
+    pcall(function()
+        if cfg.dayCycle then
+            local len = math.max(tonumber(cfg.dayLen) or 10, 0.5) * 60
+            Lighting.ClockTime = (Lighting.ClockTime + dt * 24 / len) % 24
+        end
+        local want = cfg.nightVision and 1 or 0
+        nvK = nvK + (want - nvK) * math.min(1, dt * 5)
+        if want == 0 and nvK < 0.01 then
+            nvK = 0
+            if nvSaved then nvRestore() end
+            return
+        end
+        if not nvSaved then nvSaved = {A = Lighting.Ambient, O = Lighting.OutdoorAmbient} end
+        local m = NV_MODES[math.clamp(math.floor((tonumber(cfg.nvMode) or 2) + 0.5), 1, 3)]
+        Lighting.Ambient = lift(nvSaved.A, m.floor, nvK)
+        Lighting.OutdoorAmbient = lift(nvSaved.O, m.floor, nvK)
+    end)
+end))
+end
+
+-- Chá»‘ng káº¹t: náº¿u láº§n cháº¡y trÆ°á»›c chÆ°a hoĂ n táº¥t (cĂ²n file _boot) thĂ¬ bá» qua _ui.json cÅ©
+do
+    local skip = false
+    if UX.fs then
+        pcall(function()
+            if type(isfile) == "function" and type(delfile) == "function" and isfile(UX.dir .. "/_boot") then skip = true end
+        end)
+        pcall(function()
+            if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder(UX.dir) then makefolder(UX.dir) end
+            if type(delfile) == "function" then writefile(UX.dir .. "/_boot", "1") end -- without delfile the flag could never be removed again
+        end)
+    end
+    if skip then
+        warn("[Weather] Lan chay truoc chua hoan tat -> bo qua _ui.json cu")
+    else
+        pcall(UX.loadUI)
+    end
+end
+
+--------------------------------------------------------------------
+-- UI (redesigned): no emoji / special glyphs -> no more "square" boxes.
+-- All icons are drawn with Frames or plain ASCII.
+--------------------------------------------------------------------
+do
+local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
+
+local T = {
+    bg = Color3.fromRGB(14, 16, 23), panel = Color3.fromRGB(22, 25, 35), card = Color3.fromRGB(32, 36, 50),
+    track = Color3.fromRGB(44, 49, 68), stroke = Color3.fromRGB(46, 52, 72), text = Color3.fromRGB(236, 239, 247),
+    dim = Color3.fromRGB(134, 143, 166), accent = Color3.fromRGB(92, 142, 255), accent2 = Color3.fromRGB(150, 104, 255),
+    accentBg = Color3.fromRGB(33, 49, 86), on = Color3.fromRGB(62, 196, 130), onBg = Color3.fromRGB(28, 56, 54),
+    warn = Color3.fromRGB(226, 88, 98), gold = Color3.fromRGB(255, 198, 72), knob = Color3.fromRGB(246, 248, 253),
+    grip = Color3.fromRGB(86, 95, 125),
+}
+local MODE_COL = {
+    light = Color3.fromRGB(120, 184, 255), heavy = Color3.fromRGB(72, 124, 232), storm = Color3.fromRGB(178, 130, 255),
+    snow = Color3.fromRGB(205, 232, 255), blizzard = Color3.fromRGB(140, 206, 232), sand = Color3.fromRGB(232, 184, 104),
+    clear = Color3.fromRGB(255, 214, 120),
+}
+UX.MODE_DARK = UX.copyTbl(MODE_COL)
+UX.MODE_LIGHT = {light = Color3.fromRGB(36, 110, 200), heavy = Color3.fromRGB(30, 80, 190), storm = Color3.fromRGB(120, 70, 210),
+    snow = Color3.fromRGB(60, 130, 190), blizzard = Color3.fromRGB(20, 120, 160), sand = Color3.fromRGB(170, 110, 20),
+    clear = Color3.fromRGB(190, 130, 10)}
+UX.THEMES = {
+    dark = {bg = Color3.fromRGB(14, 16, 23), panel = Color3.fromRGB(22, 25, 35), card = Color3.fromRGB(32, 36, 50),
+        track = Color3.fromRGB(44, 49, 68), stroke = Color3.fromRGB(46, 52, 72), text = Color3.fromRGB(236, 239, 247),
+        dim = Color3.fromRGB(134, 143, 166), on = Color3.fromRGB(62, 196, 130), onBg = Color3.fromRGB(28, 56, 54),
+        warn = Color3.fromRGB(226, 88, 98), gold = Color3.fromRGB(255, 198, 72), knob = Color3.fromRGB(246, 248, 253),
+        grip = Color3.fromRGB(86, 95, 125),
+        acc = {Color3.fromRGB(92, 142, 255), Color3.fromRGB(150, 104, 255)}, light = false},
+    midnight = {bg = Color3.fromRGB(5, 7, 12), panel = Color3.fromRGB(11, 14, 22), card = Color3.fromRGB(20, 24, 38),
+        track = Color3.fromRGB(32, 37, 56), stroke = Color3.fromRGB(36, 42, 64), text = Color3.fromRGB(232, 236, 246),
+        dim = Color3.fromRGB(125, 135, 160), on = Color3.fromRGB(62, 196, 130), onBg = Color3.fromRGB(16, 44, 42),
+        warn = Color3.fromRGB(226, 88, 98), gold = Color3.fromRGB(255, 198, 72), knob = Color3.fromRGB(246, 248, 253),
+        grip = Color3.fromRGB(70, 78, 106),
+        acc = {Color3.fromRGB(110, 140, 255), Color3.fromRGB(170, 110, 255)}, light = false},
+    ocean = {bg = Color3.fromRGB(8, 20, 30), panel = Color3.fromRGB(12, 29, 42), card = Color3.fromRGB(18, 42, 60),
+        track = Color3.fromRGB(28, 60, 84), stroke = Color3.fromRGB(30, 64, 88), text = Color3.fromRGB(230, 243, 250),
+        dim = Color3.fromRGB(126, 160, 180), on = Color3.fromRGB(62, 196, 130), onBg = Color3.fromRGB(16, 50, 50),
+        warn = Color3.fromRGB(226, 88, 98), gold = Color3.fromRGB(255, 198, 72), knob = Color3.fromRGB(246, 248, 253),
+        grip = Color3.fromRGB(62, 100, 128),
+        acc = {Color3.fromRGB(50, 190, 235), Color3.fromRGB(60, 120, 235)}, light = false},
+    forest = {bg = Color3.fromRGB(11, 20, 15), panel = Color3.fromRGB(16, 29, 21), card = Color3.fromRGB(24, 42, 31),
+        track = Color3.fromRGB(36, 62, 46), stroke = Color3.fromRGB(40, 68, 50), text = Color3.fromRGB(232, 245, 236),
+        dim = Color3.fromRGB(128, 160, 140), on = Color3.fromRGB(92, 214, 130), onBg = Color3.fromRGB(22, 56, 40),
+        warn = Color3.fromRGB(226, 88, 98), gold = Color3.fromRGB(255, 198, 72), knob = Color3.fromRGB(246, 248, 253),
+        grip = Color3.fromRGB(70, 104, 82),
+        acc = {Color3.fromRGB(70, 205, 120), Color3.fromRGB(160, 215, 80)}, light = false},
+    rose = {bg = Color3.fromRGB(24, 12, 18), panel = Color3.fromRGB(34, 18, 26), card = Color3.fromRGB(50, 26, 38),
+        track = Color3.fromRGB(70, 38, 54), stroke = Color3.fromRGB(78, 42, 60), text = Color3.fromRGB(250, 236, 242),
+        dim = Color3.fromRGB(176, 134, 152), on = Color3.fromRGB(62, 196, 130), onBg = Color3.fromRGB(28, 56, 48),
+        warn = Color3.fromRGB(240, 100, 110), gold = Color3.fromRGB(255, 198, 72), knob = Color3.fromRGB(246, 248, 253),
+        grip = Color3.fromRGB(112, 70, 92),
+        acc = {Color3.fromRGB(255, 105, 160), Color3.fromRGB(210, 100, 255)}, light = false},
+    mocha = {bg = Color3.fromRGB(22, 17, 14), panel = Color3.fromRGB(32, 25, 20), card = Color3.fromRGB(46, 37, 30),
+        track = Color3.fromRGB(66, 53, 43), stroke = Color3.fromRGB(72, 58, 48), text = Color3.fromRGB(245, 236, 226),
+        dim = Color3.fromRGB(168, 150, 132), on = Color3.fromRGB(62, 196, 130), onBg = Color3.fromRGB(30, 54, 44),
+        warn = Color3.fromRGB(226, 88, 98), gold = Color3.fromRGB(255, 198, 72), knob = Color3.fromRGB(246, 248, 253),
+        grip = Color3.fromRGB(104, 88, 74),
+        acc = {Color3.fromRGB(235, 165, 95), Color3.fromRGB(205, 120, 85)}, light = false},
+    light = {bg = Color3.fromRGB(228, 234, 244), panel = Color3.fromRGB(242, 246, 252), card = Color3.fromRGB(214, 223, 238),
+        track = Color3.fromRGB(184, 196, 218), stroke = Color3.fromRGB(160, 174, 202), text = Color3.fromRGB(16, 22, 38),
+        dim = Color3.fromRGB(62, 74, 100), on = Color3.fromRGB(6, 108, 66), onBg = Color3.fromRGB(198, 236, 218),
+        warn = Color3.fromRGB(196, 48, 64), gold = Color3.fromRGB(156, 96, 0), knob = Color3.fromRGB(255, 255, 255),
+        grip = Color3.fromRGB(130, 144, 174),
+        acc = {Color3.fromRGB(70, 120, 235), Color3.fromRGB(130, 95, 235)}, light = true},
+    nord = {bg = Color3.fromRGB(36, 41, 51), panel = Color3.fromRGB(46, 52, 64), card = Color3.fromRGB(59, 66, 82),
+        track = Color3.fromRGB(76, 86, 106), stroke = Color3.fromRGB(84, 94, 116), text = Color3.fromRGB(229, 233, 240),
+        dim = Color3.fromRGB(168, 178, 198), on = Color3.fromRGB(163, 190, 140), onBg = Color3.fromRGB(46, 66, 58),
+        warn = Color3.fromRGB(208, 110, 120), gold = Color3.fromRGB(235, 203, 139), knob = Color3.fromRGB(236, 239, 244),
+        grip = Color3.fromRGB(100, 112, 136),
+        acc = {Color3.fromRGB(136, 192, 208), Color3.fromRGB(129, 161, 193)}, light = false},
+    sunset = {bg = Color3.fromRGB(26, 14, 24), panel = Color3.fromRGB(38, 20, 32), card = Color3.fromRGB(56, 30, 44),
+        track = Color3.fromRGB(80, 44, 60), stroke = Color3.fromRGB(92, 50, 66), text = Color3.fromRGB(255, 240, 230),
+        dim = Color3.fromRGB(196, 150, 150), on = Color3.fromRGB(110, 214, 140), onBg = Color3.fromRGB(40, 60, 48),
+        warn = Color3.fromRGB(240, 96, 96), gold = Color3.fromRGB(255, 200, 90), knob = Color3.fromRGB(255, 246, 240),
+        grip = Color3.fromRGB(126, 76, 92),
+        acc = {Color3.fromRGB(255, 130, 80), Color3.fromRGB(255, 80, 140)}, light = false},
+    aurora = {bg = Color3.fromRGB(8, 22, 24), panel = Color3.fromRGB(12, 34, 36), card = Color3.fromRGB(18, 50, 52),
+        track = Color3.fromRGB(28, 72, 74), stroke = Color3.fromRGB(32, 82, 82), text = Color3.fromRGB(226, 250, 244),
+        dim = Color3.fromRGB(122, 170, 166), on = Color3.fromRGB(80, 230, 160), onBg = Color3.fromRGB(16, 64, 52),
+        warn = Color3.fromRGB(240, 100, 110), gold = Color3.fromRGB(255, 205, 90), knob = Color3.fromRGB(240, 255, 250),
+        grip = Color3.fromRGB(60, 112, 110),
+        acc = {Color3.fromRGB(60, 220, 170), Color3.fromRGB(80, 170, 255)}, light = false},
+    crimson = {bg = Color3.fromRGB(18, 8, 10), panel = Color3.fromRGB(28, 12, 15), card = Color3.fromRGB(44, 18, 22),
+        track = Color3.fromRGB(66, 28, 34), stroke = Color3.fromRGB(78, 32, 40), text = Color3.fromRGB(250, 236, 236),
+        dim = Color3.fromRGB(176, 130, 134), on = Color3.fromRGB(62, 196, 130), onBg = Color3.fromRGB(28, 56, 48),
+        warn = Color3.fromRGB(255, 110, 110), gold = Color3.fromRGB(255, 198, 72), knob = Color3.fromRGB(252, 244, 244),
+        grip = Color3.fromRGB(110, 60, 66),
+        acc = {Color3.fromRGB(230, 60, 70), Color3.fromRGB(255, 110, 80)}, light = false},
+    sky = {bg = Color3.fromRGB(208, 228, 248), panel = Color3.fromRGB(230, 242, 254), card = Color3.fromRGB(194, 218, 244),
+        track = Color3.fromRGB(164, 194, 230), stroke = Color3.fromRGB(140, 174, 218), text = Color3.fromRGB(10, 26, 54),
+        dim = Color3.fromRGB(52, 78, 118), on = Color3.fromRGB(6, 106, 70), onBg = Color3.fromRGB(190, 236, 222),
+        warn = Color3.fromRGB(196, 48, 64), gold = Color3.fromRGB(150, 98, 0), knob = Color3.fromRGB(255, 255, 255),
+        grip = Color3.fromRGB(112, 144, 192),
+        acc = {Color3.fromRGB(30, 120, 235), Color3.fromRGB(95, 95, 235)}, light = true},
+    dracula = {bg = Color3.fromRGB(33, 34, 44), panel = Color3.fromRGB(40, 42, 54), card = Color3.fromRGB(52, 55, 72),
+        track = Color3.fromRGB(68, 71, 90), stroke = Color3.fromRGB(78, 82, 104), text = Color3.fromRGB(248, 248, 242),
+        dim = Color3.fromRGB(156, 160, 190), on = Color3.fromRGB(189, 147, 249), onBg = Color3.fromRGB(79, 67, 105),
+        warn = Color3.fromRGB(255, 110, 110), gold = Color3.fromRGB(241, 250, 140), knob = Color3.fromRGB(250, 250, 246),
+        grip = Color3.fromRGB(98, 114, 164),
+        acc = {Color3.fromRGB(189, 147, 249), Color3.fromRGB(255, 121, 198)}, light = false},
+    graphite = {bg = Color3.fromRGB(18, 18, 20), panel = Color3.fromRGB(28, 28, 31), card = Color3.fromRGB(40, 40, 44),
+        track = Color3.fromRGB(56, 56, 62), stroke = Color3.fromRGB(64, 64, 70), text = Color3.fromRGB(236, 236, 238),
+        dim = Color3.fromRGB(144, 144, 152), on = Color3.fromRGB(168, 176, 190), onBg = Color3.fromRGB(63, 65, 71),
+        warn = Color3.fromRGB(226, 88, 98), gold = Color3.fromRGB(255, 198, 72), knob = Color3.fromRGB(246, 246, 248),
+        grip = Color3.fromRGB(92, 92, 100),
+        acc = {Color3.fromRGB(168, 176, 190), Color3.fromRGB(120, 132, 156)}, light = false},
+    cyberpunk = {bg = Color3.fromRGB(14, 8, 26), panel = Color3.fromRGB(22, 13, 40), card = Color3.fromRGB(34, 20, 60),
+        track = Color3.fromRGB(52, 30, 88), stroke = Color3.fromRGB(66, 38, 108), text = Color3.fromRGB(240, 232, 255),
+        dim = Color3.fromRGB(160, 140, 200), on = Color3.fromRGB(0, 229, 255), onBg = Color3.fromRGB(10, 70, 86),
+        warn = Color3.fromRGB(255, 82, 56), gold = Color3.fromRGB(255, 224, 60), knob = Color3.fromRGB(250, 244, 255),
+        grip = Color3.fromRGB(96, 66, 150),
+        acc = {Color3.fromRGB(0, 229, 255), Color3.fromRGB(255, 60, 200)}, light = false},
+    gruvbox = {bg = Color3.fromRGB(29, 32, 33), panel = Color3.fromRGB(40, 40, 40), card = Color3.fromRGB(60, 56, 54),
+        track = Color3.fromRGB(80, 73, 69), stroke = Color3.fromRGB(92, 84, 76), text = Color3.fromRGB(235, 219, 178),
+        dim = Color3.fromRGB(168, 153, 132), on = Color3.fromRGB(215, 153, 33), onBg = Color3.fromRGB(84, 68, 33),
+        warn = Color3.fromRGB(251, 73, 52), gold = Color3.fromRGB(250, 189, 47), knob = Color3.fromRGB(251, 241, 199),
+        grip = Color3.fromRGB(124, 111, 100),
+        acc = {Color3.fromRGB(215, 153, 33), Color3.fromRGB(184, 187, 38)}, light = false},
+    latte = {bg = Color3.fromRGB(236, 228, 216), panel = Color3.fromRGB(248, 243, 235), card = Color3.fromRGB(226, 216, 200),
+        track = Color3.fromRGB(204, 192, 172), stroke = Color3.fromRGB(182, 168, 146), text = Color3.fromRGB(40, 30, 22),
+        dim = Color3.fromRGB(96, 80, 64), on = Color3.fromRGB(200, 110, 40), onBg = Color3.fromRGB(225, 192, 163),
+        warn = Color3.fromRGB(186, 52, 52), gold = Color3.fromRGB(150, 96, 0), knob = Color3.fromRGB(255, 255, 255),
+        grip = Color3.fromRGB(160, 146, 124),
+        acc = {Color3.fromRGB(200, 110, 40), Color3.fromRGB(170, 70, 90)}, light = true},
+}
+UX.THEME_ORDER = {{"dark", "Dark"}, {"midnight", "Midnight"}, {"ocean", "Ocean"}, {"forest", "Forest"}, {"rose", "Rose"}, {"mocha", "Mocha"},
+    {"nord", "Nord"}, {"sunset", "Sunset"}, {"aurora", "Aurora"}, {"crimson", "Crimson"}, {"light", "Light"}, {"sky", "Sky"},
+    {"dracula", "Dracula"}, {"graphite", "Graphite"}, {"cyberpunk", "Cyberpunk"}, {"gruvbox", "Gruvbox"}, {"latte", "Latte"}}
+UX.ACCENTS = {
+    blue = {Color3.fromRGB(92, 142, 255), Color3.fromRGB(150, 104, 255)},
+    purple = {Color3.fromRGB(160, 100, 255), Color3.fromRGB(214, 110, 255)},
+    green = {Color3.fromRGB(40, 200, 150), Color3.fromRGB(70, 170, 235)},
+    orange = {Color3.fromRGB(255, 150, 60), Color3.fromRGB(255, 100, 110)},
+}
+-- writes the palette selected in the GUI preferences into T / MODE_COL (in place, so every later read sees it)
+function UX.setPalette()
+    local ui = UX.meta.ui
+    local th = UX.THEMES[ui.theme] or UX.THEMES.dark
+    for k, v in pairs(th) do
+        if typeof(v) == "Color3" then T[k] = v end
+    end
+    local a1, a2
+    if ui.accent == "custom" then
+        local ok, c = pcall(Color3.fromHex, ui.custom)
+        a1 = ok and c or UX.ACCENTS.blue[1]
+        local h, s, v = a1:ToHSV()
+        a1 = Color3.fromHSV(h, s, math.clamp(v, 0.45, 1))
+        a2 = Color3.fromHSV((h + 0.09) % 1, s, math.clamp(v, 0.45, 1))
+    elseif ui.accent == "theme" then
+        local p = th.acc or UX.ACCENTS.blue
+        a1, a2 = p[1], p[2]
+    else
+        local p = UX.ACCENTS[ui.accent] or UX.ACCENTS.blue
+        a1, a2 = p[1], p[2]
+    end
+    if th.light then -- darker accents keep text and fills readable on light surfaces
+        a1, a2 = a1:Lerp(Color3.new(0, 0, 0), 0.28), a2:Lerp(Color3.new(0, 0, 0), 0.28)
+    end
+    T.accent, T.accent2 = a1, a2
+    T.accentBg = T.bg:Lerp(a1, th.light and 0.16 or 0.24)
+    -- "on" state (switches, ACTIVE badges, status text) follows the accent instead of a fixed green, so it always matches the theme
+    T.on = a1
+    T.onBg = T.bg:Lerp(a1, th.light and 0.2 or 0.3)
+    for k, v in pairs(th.light and UX.MODE_LIGHT or UX.MODE_DARK) do
+        MODE_COL[k] = v
+        T["m_" .. k] = v
+    end
+end
+UX.setPalette()
+local MODE_SHORT = {light = "Rain", heavy = "Heavy", storm = "Storm", snow = "Snow", blizzard = "Blizz", sand = "Sand"}
+local ICONS = {light = "đŸŒ¦", heavy = "đŸŒ§", snow = "â„", blizzard = "đŸŒ¨", storm = "â›ˆ", sand = "đŸœ"}
+UX.WICON = {clear = "â˜€", off = "â›”"}
+for k, v in pairs(ICONS) do UX.WICON[k] = v end
+local KEY_SHOW = {LeftControl = "LCtrl", RightControl = "RCtrl", LeftShift = "LShift", LeftAlt = "LAlt", One = "1", Two = "2", Three = "3", Four = "4", Five = "5", Six = "6", Seven = "7", Eight = "8",
+    Nine = "9", Zero = "0"}
+
+-- GUI-only tween helper: honours the animation preferences (weather fades never use it)
+local function tw(o, t, props)
+    local ui = UX.meta.ui
+    if not ui.anim then
+        for k, v in pairs(props) do o[k] = v end
+        return
+    end
+    TweenService:Create(o, TweenInfo.new(t / ui.animSpeed, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
+end
+-- height slide for fixed-size drop-down lists + slide-up pop for small bars (respect GUI animation prefs)
+UX.slideTok = setmetatable({}, {__mode = "k"})
+UX.popHome = setmetatable({}, {__mode = "k"})
+function UX.slideList(list, v, fullH)
+    UX.slideTok[list] = (UX.slideTok[list] or 0) + 1
+    local tok, ui = UX.slideTok[list], UX.meta.ui
+    local full = UDim2.new(1, 0, 0, fullH)
+    if not ui.anim or not UX.pageReady then
+        list.Size = full
+        list.Visible = v
+        return
+    end
+    if v then
+        if not list.Visible then list.Size = UDim2.new(1, 0, 0, 0) end
+        list.Visible = true
+        TweenService:Create(list, TweenInfo.new(0.28 / ui.animSpeed, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {Size = full}):Play()
+    else
+        local t = TweenService:Create(list, TweenInfo.new(0.2 / ui.animSpeed, Enum.EasingStyle.Quart, Enum.EasingDirection.In), {Size = UDim2.new(1, 0, 0, 0)})
+        t.Completed:Once(function()
+            if UX.slideTok[list] == tok then list.Visible = false list.Size = full end
+        end)
+        t:Play()
+    end
+end
+function UX.popShow(o, v)
+    UX.slideTok[o] = (UX.slideTok[o] or 0) + 1
+    local home = UX.popHome[o]
+    if home then o.Position = home UX.popHome[o] = nil end
+    if not v or not UX.meta.ui.anim or not UX.pageReady or o.Visible == v then o.Visible = v return end
+    local p = o.Position
+    UX.popHome[o] = p
+    o.Position = UDim2.new(p.X.Scale, p.X.Offset, p.Y.Scale, p.Y.Offset + 16)
+    o.Visible = true
+    local t = TweenService:Create(o, TweenInfo.new(0.32 / UX.meta.ui.animSpeed, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Position = p})
+    t.Completed:Once(function() if UX.popHome[o] == p then UX.popHome[o] = nil end end)
+    t:Play()
+end
+local function stroke(o, col, th)
+    return make("UIStroke", {Color = col or T.stroke, Thickness = th or 1,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, o)
+end
+local function pad(o, l, r, t, b)
+    make("UIPadding", {PaddingLeft = UDim.new(0, l or 0), PaddingRight = UDim.new(0, r or 0),
+        PaddingTop = UDim.new(0, t or 0), PaddingBottom = UDim.new(0, b or 0)}, o)
+end
+local function vlist(o, gap)
+    return make("UIListLayout", {Padding = UDim.new(0, gap or 6), SortOrder = Enum.SortOrder.LayoutOrder}, o)
+end
+local function isPress(input)
+    return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
+end
+local function fitText(o, maxSize)
+    o.TextScaled = true
+    make("UITextSizeConstraint", {MaxTextSize = maxSize or 11, MinTextSize = 7}, o)
+end
+
+UX.keep = {}
+if UX.meta.keys.gui == nil then UX.meta.keys.gui = "LeftControl" end -- default: LCtrl opens / hides the GUI
+UX.items = UX.items or {}
+
+----------------------------------------------------------------
+-- Window
+----------------------------------------------------------------
+local W = math.clamp(UX.meta.w or (isTouch and 292 or 328), 262, math.max(262, UX.vp().X - 4))
+local HEIGHT = math.clamp(UX.meta.h or (isTouch and 300 or 400), 140, math.max(140, UX.vp().Y - 4))
+local TITLE_H = 42
+
+local main = make("Frame", {Size = UDim2.new(0, W, 0, HEIGHT),
+    Position = UDim2.new(0, math.floor(math.max(0, (UX.vp().X - W) / 2)), -- always opens centred on screen
+        0, math.floor(math.max(0, (UX.vp().Y - HEIGHT) / 2))),
+    BackgroundColor3 = T.bg, BackgroundTransparency = 0.03, BorderSizePixel = 0, ZIndex = 2, Active = true,
+    ClipsDescendants = true}, gui)
+corner(main, 12)
+stroke(main, T.stroke, 1)
+
+UX.SB_W = 46
+UX.ROW_MAX = 230 -- widest a toggle / drop-down / segmented row may grow
+local titleBar = make("Frame", {Position = UDim2.new(0, UX.SB_W, 0, 0), Size = UDim2.new(1, -UX.SB_W, 0, TITLE_H),
+    BackgroundTransparency = 1, BorderSizePixel = 0}, main)
+make("Frame", {Size = UDim2.new(1, -24, 0, 1), Position = UDim2.new(0, 12, 1, -1), BackgroundColor3 = T.stroke,
+    BorderSizePixel = 0}, titleBar)
+
+-- cloud icon drawn from plain frames (no emoji): always readable, on every theme
+function UX.drawCloud(parent, col, k, dropCol)
+    k = k or 1
+    local z = parent.ZIndex
+    local function blob(w, h, x, y, r, c)
+        local f = make("Frame", {Size = UDim2.new(0, w * k, 0, h * k), AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.new(0.5, x * k, 0.5, y * k), BackgroundColor3 = c or col, BorderSizePixel = 0, ZIndex = z,
+            Active = false}, parent)
+        f:SetAttribute("NoTheme", true)
+        corner(f, r * k)
+        return f
+    end
+    blob(16, 7, 0, 1, 3.5)
+    blob(8, 8, -3.5, -2, 4)
+    blob(10, 10, 1.5, -3, 5)
+    if dropCol then
+        for i = -1, 1 do
+            blob(1.6, 4.5, i * 4.5, 7.5, 1, dropCol).Rotation = 18
+        end
+    end
+end
+
+
+UX.titleLbl = make("TextLabel", {BackgroundTransparency = 1, Position = UDim2.new(0, 12, 0, 5), Size = UDim2.new(1, -84, 0, 17),
+    Text = "Weather", Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = T.text,
+    TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd}, titleBar)
+local statusLbl = make("TextLabel", {BackgroundTransparency = 1, Position = UDim2.new(0, 12, 0, 23), Size = UDim2.new(1, -84, 0, 14),
+    Text = "", Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = T.dim, TextXAlignment = Enum.TextXAlignment.Left,
+    TextTruncate = Enum.TextTruncate.AtEnd}, titleBar)
+
+-- window controls: flat round buttons, filled only while hovered / pressed
+local minBtn, closeBtn
+do
+    local function bar(parent, w, rot, col)
+        local f = make("Frame", {Size = UDim2.new(0, w, 0, 2), AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.new(0.5, 0, 0.5, 0), BackgroundColor3 = col, BorderSizePixel = 0, Rotation = rot}, parent)
+        corner(f, 1)
+        return f
+    end
+    -- hoverTok: fill colour while hovered / pressed; the icon turns to hotTok on top of it
+    local function ctrl(x, hoverTok, iconTok, hotTok, angles, len, img)
+        local b = make("TextButton", {Size = UDim2.new(0, 28, 0, 28), Position = UDim2.new(1, x, 0.5, -14),
+            BackgroundColor3 = T[hoverTok], BackgroundTransparency = 1, BorderSizePixel = 0, Text = "",
+            AutoButtonColor = false}, titleBar)
+        corner(b, 14)
+        local icon, picon = {}, nil
+        if img then -- Lucide image icon, tinted with ImageColor3 (the theme scan does not touch it, so a refresher does)
+            picon = make("ImageLabel", {Size = UDim2.new(0, len, 0, len), AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.new(0.5, 0, 0.5, 0), BackgroundTransparency = 1, BorderSizePixel = 0, Image = img,
+                ImageColor3 = T[iconTok]}, b)
+            table.insert(refreshers, function() picon.ImageColor3 = T[iconTok] end)
+        else
+            for _, rot in ipairs(angles) do icon[#icon + 1] = bar(b, len, rot, T[iconTok]) end
+        end
+        local function hot(on)
+            tw(b, 0.1, {BackgroundTransparency = on and 0 or 1})
+            for _, f in ipairs(icon) do tw(f, 0.1, {BackgroundColor3 = T[on and hotTok or iconTok]}) end
+            if picon then tw(picon, 0.1, {ImageColor3 = T[on and hotTok or iconTok]}) end
+        end
+        b.MouseEnter:Connect(function() if UX.meta.ui.hover then hot(true) end end)
+        b.MouseLeave:Connect(function() hot(false) end)
+        b.InputBegan:Connect(function(i) if isPress(i) then hot(true) end end)
+        b.InputEnded:Connect(function(i) if isPress(i) then hot(false) end end) -- touch has no MouseLeave
+        return b
+    end
+    minBtn = ctrl(-68, "track", "text", "text", {}, 20, "rbxassetid://10734896206") -- lucide minus
+    closeBtn = ctrl(-36, "warn", "warn", "knob", {45, -45}, 13)
+end
+
+local content -- the page that widgets are currently built into (switched while the GUI is assembled)
+UX.SEARCH_H = 34
+UX.host = make("Frame", {Name = "Pages", Position = UDim2.new(0, UX.SB_W, 0, TITLE_H + 1),
+    Size = UDim2.new(1, -UX.SB_W, 1, -(TITLE_H + 1 + 20)), BackgroundTransparency = 1, BorderSizePixel = 0,
+    ClipsDescendants = true}, main)
+UX.PAGES = {{"main", "Main"}, {"auto", "Automation"}, {"env", "Environment"}, {"adv", "Advanced"}, {"keys", "Keybinds"},
+    {"settings", "Settings"}}
+UX.page, UX.pageSet = {}, {}
+-- viewport under the search box: pages slide inside it, so they never cross the search box while changing tab
+UX.pageClip = make("Frame", {Name = "PageClip", Position = UDim2.new(0, 0, 0, UX.SEARCH_H), Size = UDim2.new(1, 0, 1, -UX.SEARCH_H),
+    BackgroundTransparency = 1, BorderSizePixel = 0, ClipsDescendants = true}, UX.host)
+for _, p in ipairs(UX.PAGES) do
+    local sf = make("ScrollingFrame", {Name = "Page_" .. p[1], Position = UDim2.new(0, 0, 0, 0),
+        Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
+        ScrollBarImageColor3 = T.grip, ScrollingDirection = Enum.ScrollingDirection.Y,
+        AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Visible = p[1] == "main"}, UX.pageClip)
+    pad(sf, 10, 12, 4, 16)
+    vlist(sf, 8)
+    UX.page[p[1]] = sf
+    UX.pageSet[sf] = true
+end
+content = UX.page.main
+UX.content = content
+UX.curPage = "main"
+function UX.setScroll(v)
+    for _, sf in pairs(UX.page) do sf.ScrollingEnabled = v end
+end
+
+----------------------------------------------------------------
+-- Sidebar (icon rail): logo on top, one icon per tab, notification bell at the bottom
+----------------------------------------------------------------
+UX.nav = {}
+do
+    local function nt(o) o:SetAttribute("NoTheme", true) return o end -- icon colours are driven by UX.refreshNav, not by the theme scan
+    local sb = make("Frame", {Name = "Sidebar", Position = UDim2.new(0, 6, 0, 6), Size = UDim2.new(0, UX.SB_W - 8, 1, -12),
+        BackgroundColor3 = T.panel, BorderSizePixel = 0}, main)
+    corner(sb, 11)
+    stroke(sb, T.stroke, 1)
+
+    local head = make("Frame", {Size = UDim2.new(1, 0, 0, 44), BackgroundTransparency = 1, BorderSizePixel = 0}, sb)
+    UX.sbHead = head -- draggable like the title bar
+    -- same look as th
